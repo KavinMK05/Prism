@@ -43,11 +43,13 @@ func piModelsPath() string {
 	return filepath.Join(dir, "models.json")
 }
 
-// piMCPConfigPath returns ~/.pi/agent/mcp.json, the Pi-owned MCP override file.
+// piMCPConfigPath returns ~/.pi/agent/mcp.json, Pi's user-scope MCP file.
 //
-// Pi itself has no built-in MCP support: this file is read by the
-// npm:pi-mcp-adapter extension, so the entry Prism writes only takes effect once
-// that extension is installed. Writing it is harmless otherwise.
+// Pi has read this file itself since 0.99 (built-in MCP), so the entry works on
+// a stock install. The npm:pi-mcp-adapter extension reads the same file and
+// replaces the built-in MCP in sessions when installed. Pi's default "codemode"
+// exposure declares no tools to the model, so Prism's entry sets
+// "exposure": "deferred" to keep the gateway reachable through tool_search.
 func piMCPConfigPath() string {
 	dir := piConfigDir()
 	if dir == "" {

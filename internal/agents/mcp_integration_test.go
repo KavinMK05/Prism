@@ -192,6 +192,9 @@ type jsonMCPAgentCase struct {
 	// wantType is the transport field the entry should declare, or "" when the
 	// agent infers HTTP from the url alone.
 	wantType string
+	// wantExposure is the tool-exposure mode the entry should declare, or ""
+	// when the agent has no such field.
+	wantExposure string
 }
 
 func TestInstallMCPConfigForJSONAgents(t *testing.T) {
@@ -205,7 +208,7 @@ func TestInstallMCPConfigForJSONAgents(t *testing.T) {
 		{agent: "omp", serversPath: []string{"mcpServers"}, unrelated: "$schema", wantType: "http"},
 		{agent: "zcode", serversPath: []string{"mcp", "servers"}, unrelated: "theme", wantType: "http"},
 		{agent: "kimi-code", serversPath: []string{"mcpServers"}, unrelated: "theme"},
-		{agent: "pi", serversPath: []string{"mcpServers"}, unrelated: "packages"},
+		{agent: "pi", serversPath: []string{"mcpServers"}, unrelated: "packages", wantExposure: "deferred"},
 		{agent: "prime-agent", serversPath: []string{"mcpServers"}, unrelated: "theme", wantType: "http"},
 	}
 
@@ -253,6 +256,14 @@ func TestInstallMCPConfigForJSONAgents(t *testing.T) {
 				}
 			} else if entry["type"] != tc.wantType {
 				t.Errorf("type = %v, want %v", entry["type"], tc.wantType)
+			}
+			if tc.wantExposure == "" {
+				if _, has := entry["exposure"]; has {
+					t.Errorf("entry must not declare tool exposure: %v", entry["exposure"])
+				}
+			} else if entry["exposure"] != tc.wantExposure {
+				t.Errorf("exposure = %v, want %v (Pi declares no tools under its codemode default)",
+					entry["exposure"], tc.wantExposure)
 			}
 			headers, _ := entry["headers"].(map[string]interface{})
 			if headers["Authorization"] != "Bearer prism" {

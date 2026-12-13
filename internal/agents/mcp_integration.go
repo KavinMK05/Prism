@@ -208,14 +208,20 @@ func mcpAgentSpecFor(agentID string) (mcpAgentSpec, bool) {
 		}, true
 	case "pi":
 		return mcpAgentSpec{
-			// Pi has no built-in MCP support: this file is read by the
-			// npm:pi-mcp-adapter extension, which is where Pi users get MCP.
+			// Pi reads ~/.pi/agent/mcp.json itself since 0.99 (built-in MCP);
+			// before that the npm:pi-mcp-adapter extension read the same file.
+			// Pi's default "codemode" exposure declares none of a server's tools
+			// to the model, so a connected gateway looks dead. "deferred" keeps
+			// the tool schemas out of the prompt but lets Pi's tool_search load
+			// them on demand; an installed adapter honors the same key.
 			path: piMCPConfigPath(),
 			keys: []string{"mcpServers"},
 			entry: func(url string) map[string]interface{} {
 				return map[string]interface{}{
-					"url":     url,
-					"headers": headers(),
+					"url":         url,
+					"headers":     headers(),
+					"exposure":    "deferred",
+					"description": "Prism MCP gateway: aggregated MCP servers with Prism-managed credentials.",
 				}
 			},
 		}, true
