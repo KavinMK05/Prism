@@ -197,6 +197,12 @@ function resultKey(item: any): string {
   return `${item.source_id || ''}/${item.name}`;
 }
 
+// Saving any MCP change makes the tray restart the proxy, so the first read
+// after it usually lands before the new process is listening. A mutation
+// therefore waits for the proxy instead of trusting one snapshot.
+const CONVERGE_MS = 700;
+const CONVERGE_BUDGET_MS = 20000;
+
 export default function MCPPanel() {
   const [data, setData] = useState<MCPConfig | null>(null);
   const [initialLoading, setInitialLoading] = useState(true);
@@ -210,24 +216,42 @@ export default function MCPPanel() {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [authPending, setAuthPending] = useState<string | null>(null);
 
-  // Only warm the servers once per visit. An explicit refresh stays available
-  // for a single server and a new request can refresh every enabled server.
-  const warmed = useRef(false);
+  const [settling, setSettling] = useState(false);
+
+  // Busy/warm mirrors let the poll and the probes read the current value
+  // without restarting on every render. loadSeq keeps a slow response from
+  // overwriting a newer one; probeKey remembers which server set is warm.
+  const busyRef = useRef('');
+  const warmingRef = useRef(false);
+  const loadSeq = useRef(0);
+  const aliveRef = useRef(true);
+  const probeKey = useRef('');
   const authPollRef = useRef<number | null>(null);
 
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+
+  // A slow response must never overwrite a newer one: a poll that started
+  // before a restart can land after it and reinstate stale live state.
   const load = useCallback(async (opts?: { quiet?: boolean }): Promise<MCPConfig | null> => {
+    const seq = ++loadSeq.current;
     try {
       const next: MCPConfig = await api('/mcp/config');
+      if (seq !== loadSeq.current || !aliveRef.current) return null;
       setData(next);
       setLoadError('');
       return next;
     } catch (error) {
       // Background refreshes must not flash an error while the proxy is
       // restarting; keep the last good data on screen instead.
-      if (!opts?.quiet) setLoadError((error as Error).message);
+      if (seq === loadSeq.current && !opts?.quiet) setLoadError((error as Error).message);
       return null;
     } finally {
-      setInitialLoading(false);
+      if (seq === loadSeq.current) setInitialLoading(false);
     }
   }, []);
 
@@ -278,9 +302,20 @@ export default function MCPPanel() {
   // action is noticed, and a stopped proxy answers the config request cheaply.
   const hasData = data !== null;
   useEffect(() => {
+    busyRef.current = busy;
+  }, [busy]);
+
+  useEffect(() => {
+    warmingRef.current = warming;
+  }, [warming]);
+
+  useEffect(() => {
     if (!hasData) return;
     const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void load({ quiet: true });
+      // A mutation owns the panel until it converges; its own reads are newer.
+      if (document.visibilityState === 'visible' && !busyRef.current) {
+        void load({ quiet: true });
+      }
     }, 6000);
     return () => window.clearInterval(timer);
   }, [hasData, load]);
@@ -301,6 +336,8 @@ export default function MCPPanel() {
   // appear, so ask the proxy to connect every enabled server and list its
   // tools. The statuses the proxy records are picked up by the reload after.
   const preload = useCallback(async () => {
+    if (warmingRef.current) return;
+    warmingRef.current = true;
     setWarming(true);
     try {
       await apiPost('/mcp/servers/control', { action: 'probe' });
@@ -308,6 +345,7 @@ export default function MCPPanel() {
     } catch (error) {
       setPreloadError((error as Error).message);
     } finally {
+      warmingRef.current = false;
       setWarming(false);
       await load();
     }
@@ -318,23 +356,80 @@ export default function MCPPanel() {
   const settings = data?.settings || {};
   const enabledServers = servers.filter(({ server }) => server.enabled).length;
   const hasEnabledServers = enabledServers > 0;
+  // Which servers the proxy is supposed to be running. Warming is only needed
+  // again when that set changes, or when the proxy has dropped and come back
+  // with no live state of its own.
+  const enabledSignature = servers
+    .filter(({ server }) => server.enabled)
+    .map(({ server }) => server.id)
+    .sort()
+    .join(',');
 
   useEffect(() => {
-    if (!data || warmed.current || settings.proxy_running === false || !hasEnabledServers) return;
-    warmed.current = true;
+    if (!data) return;
+    if (settings.proxy_running === false || !hasEnabledServers) {
+      // No live proxy state to reuse: forget the last warm so the next healthy
+      // read warms again.
+      probeKey.current = '';
+      return;
+    }
+    if (probeKey.current === enabledSignature || warmingRef.current) return;
+    probeKey.current = enabledSignature;
     preload();
-  }, [data, hasEnabledServers, settings.proxy_running, preload]);
+  }, [data, enabledSignature, hasEnabledServers, settings.proxy_running, preload]);
 
+  // Saving any MCP change makes the tray restart the proxy, so the first read
+  // after it usually lands before the new process is listening. Keep reading
+  // until it answers, otherwise the panel settles on stale live state.
+  const converge = useCallback(async (): Promise<MCPConfig | null> => {
+    setSettling(true);
+    const startedAt = Date.now();
+    let next = await load();
+    try {
+      while (aliveRef.current && next) {
+        const reported = next.servers.every(
+          (entry) => !entry.server.enabled || entry.status != null,
+        );
+        if (next.settings.proxy_running !== false && reported) return next;
+        if (Date.now() - startedAt > CONVERGE_BUDGET_MS) return next;
+        await new Promise((resolve) => setTimeout(resolve, CONVERGE_MS));
+        next = await load({ quiet: true });
+      }
+      return next;
+    } finally {
+      if (aliveRef.current) setSettling(false);
+    }
+  }, [load]);
+
+  // The add and edit drawers save config from their own fetch calls, so they
+  // need the same wait as act(): converge on the restarted proxy, then warm.
+  const afterChange = useCallback(async () => {
+    if (data?.settings.proxy_running === false) {
+      await load();
+      return;
+    }
+    await converge();
+    await preload();
+  }, [data?.settings.proxy_running, converge, preload]);
+
+  // mode 'converge' is for actions that save config (the tray restarts the
+  // proxy for all of them); 'reload' is for controls that only talk to the
+  // live proxy.
   const act = async (
     key: string,
     fn: () => Promise<any>,
     success: string,
+    mode: 'converge' | 'reload' = 'converge',
   ): Promise<boolean> => {
     setBusy(key);
     try {
       await fn();
       toast.add({ title: success, type: 'success' });
-      await load();
+      if (mode === 'reload') {
+        await load();
+      } else {
+        await afterChange();
+      }
       return true;
     } catch (error) {
       toast.add({ title: (error as Error).message, type: 'error' });
@@ -349,6 +444,7 @@ export default function MCPPanel() {
       `probe:${id}`,
       () => apiPost('/mcp/servers/control', { action: 'probe', id }),
       'Tools refreshed',
+      'reload',
     );
 
   const restart = (id: string) =>
@@ -356,6 +452,7 @@ export default function MCPPanel() {
       `restart:${id}`,
       () => apiPost('/mcp/servers/control', { action: 'restart', id }),
       'Server restarted',
+      'reload',
     );
 
   const toggleEnabled = (server: MCPServer, enabled: boolean) =>
@@ -487,8 +584,12 @@ export default function MCPPanel() {
       <div className="mt-5 space-y-3">
         {settings.proxy_running === false && (
           <Notice
-            title="Proxy stopped"
-            description="The proxy is stopped, so live server state is unavailable. Start Prism to connect and inspect servers."
+            title={settling ? 'Restarting Prism' : 'Proxy stopped'}
+            description={
+              settling
+                ? 'Applying the new MCP configuration. Live server state returns as soon as the proxy is back.'
+                : 'The proxy is stopped, so live server state is unavailable. Start Prism to connect and inspect servers.'
+            }
           />
         )}
         {preloadError && (
@@ -633,8 +734,9 @@ export default function MCPPanel() {
 
                         {!status && server.enabled && settings.proxy_running !== false && (
                           <p className="mt-3 pl-12 text-xs text-muted-foreground">
-                            The proxy has not reported this server yet. Restart Prism so it picks up
-                            the current config.
+                            {settling
+                              ? 'Waiting for Prism to restart and report this server…'
+                              : 'The proxy has not reported this server yet. Restart Prism so it picks up the current config.'}
                           </p>
                         )}
                         {status?.last_error && (
@@ -708,18 +810,14 @@ export default function MCPPanel() {
       {addOpen && (
         <AddServerDrawer
           onClose={() => setAddOpen(false)}
-          onAdded={async () => {
-            await load();
-          }}
+          onAdded={afterChange}
         />
       )}
       {editing && (
         <EditServerDrawer
           server={editing}
           onClose={() => setEditing(null)}
-          onSaved={async () => {
-            await load();
-          }}
+          onSaved={afterChange}
         />
       )}
       {pendingRemove && (
