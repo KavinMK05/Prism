@@ -25,6 +25,7 @@ var assets embed.FS
 
 func StartAdminServer(adminAssets embed.FS, cfg *config.Config, port string) {
 	assets = adminAssets
+	ensureSelfMCPToken()
 	if err := agents.InitializeAutoSync(); err != nil {
 		log.Printf("[Agents] Failed to initialize auto-sync: %v", err)
 	}
@@ -120,6 +121,11 @@ func StartAdminServer(adminAssets embed.FS, cfg *config.Config, port string) {
 	mux.HandleFunc("/admin/mcp/servers/enable", handleMCPServerEnable)
 	mux.HandleFunc("/admin/mcp/servers/control", handleMCPServerControl)
 	mux.HandleFunc("/admin/mcp/settings", handleMCPSettings)
+	mux.HandleFunc("/admin/mcp/prism", handleMCPPrism)
+
+	// Private control plane used by the proxy process for Prism self-MCP tools.
+	mux.HandleFunc("/internal/self-mcp/call", handleSelfMCPCall)
+	mux.HandleFunc("/internal/self-mcp/restart", handleSelfMCPRestart)
 	mux.HandleFunc("/admin/mcp/registry/search", handleMCPRegistrySearch)
 	mux.HandleFunc("/admin/mcp/registry/sync", handleMCPRegistrySync)
 	mux.HandleFunc("/admin/mcp/registry/catalog", handleMCPRegistryCatalog)
@@ -516,16 +522,20 @@ func removedProviderIDs(oldCfg, newCfg *config.Config) map[string]struct{} {
 }
 
 func removeProviderModels(providerIDs map[string]struct{}) error {
+	modelRemapMu.Lock()
 	remap := config.LoadModelRemapping()
 	if !config.RemoveModelsForProviders(remap, providerIDs) {
+		modelRemapMu.Unlock()
 		return nil
 	}
-	if err := config.SaveModelRemapping(remap); err != nil {
+	normalizeModelRemap(config.Load(), remap)
+	err := config.SaveModelRemapping(remap)
+	modelRemapMu.Unlock()
+	if err != nil {
 		return err
 	}
 	reloadProxyModelRemap()
-	agents.SyncCodexDesktop(agents.ProxyPortFromEnv())
-	agents.SyncAgents(agents.ProxyPortFromEnv())
+	syncAgentsAfterModelChange()
 	return nil
 }
 
@@ -545,34 +555,12 @@ func handleAdminModelRemap(w http.ResponseWriter, r *http.Request) {
 		// provider and the request lands on cfg.DefaultProvider, which for an
 		// OAuth account such as Codex fails with an upstream 400 for a model the
 		// caller never asked for.
-		remap.DefaultModel = remap.ResolvableDefaultModel()
-		if remap.KnownModels == nil {
-			remap.KnownModels = []config.ModelEntry{}
-		}
-		if remap.Aliases == nil {
-			remap.Aliases = map[string]string{}
-		}
-		// Ensure all model entries have a provider and a valid API. Unknown
-		// API values are reset so the backfill below re-derives them — an
-		// arbitrary string would otherwise silently degrade the model to
-		// chat-completions routing (getModelAPI only honors exact values).
+		modelRemapMu.Lock()
 		cfg := config.Load()
-		for i := range remap.KnownModels {
-			if remap.KnownModels[i].Provider == "" {
-				remap.KnownModels[i].Provider = cfg.DefaultProvider
-			}
-			if remap.KnownModels[i].API != "chat_completions" && remap.KnownModels[i].API != "responses" {
-				remap.KnownModels[i].API = ""
-			}
-			if remap.KnownModels[i].API == "" {
-				if cfg.IsCodexProviderID(remap.KnownModels[i].Provider) {
-					remap.KnownModels[i].API = "responses"
-				} else {
-					remap.KnownModels[i].API = "chat_completions"
-				}
-			}
-		}
-		if err := config.SaveModelRemapping(&remap); err != nil {
+		normalizeModelRemap(cfg, &remap)
+		err := config.SaveModelRemapping(&remap)
+		modelRemapMu.Unlock()
+		if err != nil {
 			http.Error(w, "save failed: "+err.Error(), 500)
 			return
 		}
@@ -580,8 +568,7 @@ func handleAdminModelRemap(w http.ResponseWriter, r *http.Request) {
 		reloadProxyModelRemap()
 		// Sync agent configs so newly added models appear in Claude Code,
 		// Factory Droid, and OpenCode
-		agents.SyncCodexDesktop(agents.ProxyPortFromEnv())
-		agents.SyncAgents(agents.ProxyPortFromEnv())
+		syncAgentsAfterModelChange()
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 	default:
