@@ -12,6 +12,7 @@ import (
 
 	"ollama-proxy/internal/agents"
 	"ollama-proxy/internal/config"
+	"ollama-proxy/internal/selfmcp"
 )
 
 // maxGatewayBody caps an inbound JSON-RPC message from an agent.
@@ -21,8 +22,9 @@ const maxGatewayBody = 8 << 20
 // enabled server) or /mcp/<agent> (that agent's allowlist) with Prism's API
 // token; Prism hides every upstream credential from them.
 type Gateway struct {
-	mgr *Manager
-	cfg func() *config.Config
+	mgr  *Manager
+	cfg  func() *config.Config
+	self SelfToolProvider
 }
 
 // NewGateway wires a gateway to a manager.
@@ -31,6 +33,11 @@ func NewGateway(mgr *Manager, cfgFn func() *config.Config) *Gateway {
 		cfgFn = config.Current
 	}
 	return &Gateway{mgr: mgr, cfg: cfgFn}
+}
+
+// SetSelfTools installs Prism's built-in tool provider.
+func (g *Gateway) SetSelfTools(provider SelfToolProvider) {
+	g.self = provider
 }
 
 var jsonRPCNullID = json.RawMessage("null")
@@ -217,7 +224,8 @@ func (g *Gateway) discoverResult() map[string]interface{} {
 func gatewayInstructions() string {
 	return "Prism aggregates MCP servers for you. Tool names are namespaced as " +
 		"mcp_<server>_<tool>; call them exactly as listed, and Prism routes each " +
-		"call to the upstream server with its own credentials."
+		"call to the upstream server with its own credentials. Built-in Prism " +
+		"tools, when enabled, use the mcp_prism_* prefix."
 }
 
 // handleToolsList lists the tools of every server this endpoint may reach. It
@@ -230,6 +238,12 @@ func gatewayInstructions() string {
 func (g *Gateway) handleToolsList(ctx context.Context, id json.RawMessage, agent string) rpcResponse {
 	servers := g.serversForAgent(agent)
 	tools, statuses := g.mgr.ToolsForServers(ctx, servers)
+	if g.self != nil {
+		cfg := g.cfg()
+		if cfg != nil && cfg.MCP != nil && cfg.MCP.PrismEnabledForAgent(agent) {
+			tools = append(tools, g.self.Tools(cfg.MCP.PrismAllowWritesForAgent(agent))...)
+		}
+	}
 	// An empty array is a valid answer only when every server listed its tools
 	// successfully. Folding a failed listing into "no tools" tells the client
 	// the gateway has nothing to offer, which it caches for ttlMs and starts
@@ -287,6 +301,10 @@ func (g *Gateway) handleToolsCall(ctx context.Context, id json.RawMessage, agent
 	if p.Name == "" {
 		return errorResponse(id, rpcErrorf(CodeInvalidParams, "tools/call requires a tool name"))
 	}
+	selfPrefix := ToolNamePrefix + toolNameSegment(selfmcp.BuiltinServerID) + toolNameSeparator
+	if strings.HasPrefix(p.Name, selfPrefix) {
+		return g.handleSelfToolCall(ctx, id, agent, strings.TrimPrefix(p.Name, selfPrefix), p.Arguments)
+	}
 	server, tool, rerr := g.resolveToolName(ctx, agent, p.Name)
 	if rerr != nil {
 		return errorResponse(id, rerr)
@@ -313,6 +331,29 @@ func (g *Gateway) handleToolsCall(ctx context.Context, id json.RawMessage, agent
 	}
 	if len(raw) == 0 {
 		raw = json.RawMessage(`{"content":[]}`)
+	}
+	return rpcResponse{JSONRPC: "2.0", ID: id, Result: raw}
+}
+
+func (g *Gateway) handleSelfToolCall(ctx context.Context, id json.RawMessage, agent, tool string, args json.RawMessage) rpcResponse {
+	cfg := g.cfg()
+	if g.self == nil || cfg == nil || cfg.MCP == nil || !cfg.MCP.PrismEnabledForAgent(agent) {
+		return errorResponse(id, rpcErrorf(CodeInvalidParams, "Prism self tools are not enabled for this endpoint"))
+	}
+	def, ok := selfmcp.Lookup(tool)
+	if !ok {
+		return errorResponse(id, rpcErrorf(CodeInvalidParams, "unknown Prism tool %q", tool))
+	}
+	allowWrites := cfg.MCP.PrismAllowWritesForAgent(agent)
+	if def.Write && !allowWrites {
+		return errorResponse(id, rpcErrorf(CodeInvalidParams, "Prism write tools are disabled"))
+	}
+	raw, err := g.self.Call(ctx, agent, tool, allowWrites, args)
+	if err != nil {
+		return errorResponse(id, rpcErrorf(CodeInternalError, "Prism tool %q failed: %v", tool, err))
+	}
+	if len(raw) == 0 {
+		return errorResponse(id, rpcErrorf(CodeInternalError, "Prism tool %q returned an empty result", tool))
 	}
 	return rpcResponse{JSONRPC: "2.0", ID: id, Result: raw}
 }

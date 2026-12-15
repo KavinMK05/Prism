@@ -119,6 +119,7 @@ type MCPSettings = {
   idle_timeout_sec?: number;
   client_id_metadata_url?: string;
   auto_connect?: boolean;
+  prism_allow_writes?: boolean;
 };
 
 type MCPConfig = {
@@ -181,6 +182,9 @@ function kvText(map?: Record<string, string>): string {
 }
 
 function serverTarget(server: MCPServer): string {
+  if (server.transport === 'builtin') {
+    return 'Built-in settings, models, and stats tools';
+  }
   if (server.transport === 'stdio') {
     return [server.command, ...(server.args || [])].filter(Boolean).join(' ');
   }
@@ -361,8 +365,18 @@ export default function MCPPanel() {
   const toggleEnabled = (server: MCPServer, enabled: boolean) =>
     act(
       `enable:${server.id}`,
-      () => apiPost('/mcp/servers/enable', { id: server.id, enabled }),
+      () =>
+        server.transport === 'builtin'
+          ? apiPut('/mcp/prism', { enabled })
+          : apiPost('/mcp/servers/enable', { id: server.id, enabled }),
       enabled ? 'Server enabled' : 'Server disabled',
+    );
+
+  const togglePrismWrites = (allowWrites: boolean) =>
+    act(
+      'prism-writes',
+      () => apiPut('/mcp/prism', { allow_writes: allowWrites }),
+      allowWrites ? 'Prism write tools enabled' : 'Prism write tools disabled',
     );
 
   const connect = async (server: MCPServer) => {
@@ -548,8 +562,9 @@ export default function MCPPanel() {
                     const stateStyle = STATE_STYLES[state] || STATE_STYLES.unknown;
                     const isOpen = expanded === server.id;
                     const toolCount = status?.tool_count || 0;
+                    const isBuiltin = server.transport === 'builtin';
                     const hasOAuth =
-                      server.transport !== 'stdio' && server.auth_mode === 'oauth';
+                      !isBuiltin && server.transport !== 'stdio' && server.auth_mode === 'oauth';
                     const authWaiting = authPending === server.id;
 
                     return (
@@ -584,7 +599,13 @@ export default function MCPPanel() {
                               </code>
                               <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
                                 <span>{toolCount} tools</span>
-                                <span>{authLabel(server.auth_mode)}</span>
+                                <span>
+                                  {isBuiltin
+                                    ? settings.prism_allow_writes
+                                      ? 'Read + write'
+                                      : 'Read-only'
+                                    : authLabel(server.auth_mode)}
+                                </span>
                                 {(server.tool_allowlist?.length || 0) > 0 && (
                                   <span>{server.tool_allowlist!.length} allowlisted</span>
                                 )}
@@ -611,23 +632,37 @@ export default function MCPPanel() {
                                 {authWaiting ? 'Waiting for sign-in...' : 'Connect'}
                               </Button>
                             )}
+                            {isBuiltin && (
+                              <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                                <span>Allow writes</span>
+                                <Switch
+                                  size="sm"
+                                  checked={!!settings.prism_allow_writes}
+                                  disabled={busy === 'prism-writes'}
+                                  onCheckedChange={(checked) => togglePrismWrites(checked)}
+                                  aria-label="Allow Prism self-MCP write tools"
+                                />
+                              </label>
+                            )}
                             <Switch
                               checked={server.enabled}
                               disabled={busy === `enable:${server.id}`}
                               onCheckedChange={(enabled) => toggleEnabled(server, enabled)}
                               aria-label={`${server.enabled ? 'Disable' : 'Enable'} ${server.name}`}
                             />
-                            <ServerActions
-                              server={server}
-                              status={status}
-                              busy={busy}
-                              warming={warming}
-                              onProbe={() => probe(server.id)}
-                              onRestart={() => restart(server.id)}
-                              onEdit={() => setEditing(server)}
-                              onRemove={() => setPendingRemove(server)}
-                              onDisconnect={() => disconnect(server)}
-                            />
+                            {!isBuiltin && (
+                              <ServerActions
+                                server={server}
+                                status={status}
+                                busy={busy}
+                                warming={warming}
+                                onProbe={() => probe(server.id)}
+                                onRestart={() => restart(server.id)}
+                                onEdit={() => setEditing(server)}
+                                onRemove={() => setPendingRemove(server)}
+                                onDisconnect={() => disconnect(server)}
+                              />
+                            )}
                           </div>
                         </div>
 
