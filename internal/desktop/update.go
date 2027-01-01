@@ -215,5 +215,9 @@ func downloadFile(url, destPath string, progressFn func(percent int)) error {
 
 // showUpdateNotification displays a platform-specific notification about an available update.
 func showUpdateNotification(newVersion string) {
+	if manager := PackageManager(); manager != "" {
+		showPlatformNotification("Prism Update Available", "Version "+newVersion+" is available. Update with "+PackageUpdateCommand(manager)+".")
+		return
+	}
 	showPlatformNotification("Prism Update Available", "Version "+newVersion+" is ready to install. Click the tray icon to update.")
 }

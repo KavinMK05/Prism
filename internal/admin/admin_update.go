@@ -19,6 +19,10 @@ func handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		encodeJSON(w, desktop.GetUpdateStatus())
 	case http.MethodPost:
+		if manager := desktop.PackageManager(); manager != "" {
+			writeJSONError(w, "Prism is installed by "+manager+" - update it with "+desktop.PackageUpdateCommand(manager), http.StatusConflict)
+			return
+		}
 		if !desktop.TriggerAppUpdate() {
 			writeJSONError(w, "no update available to install", 409)
 			return

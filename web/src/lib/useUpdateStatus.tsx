@@ -6,8 +6,12 @@ export interface UpdateStatus {
   version: string;
   current: string;
   error?: string;
-  /** 'msi' when a Windows Installer package applies the update, empty otherwise. */
+  /** 'msi' when a Windows Installer package applies an update, 'package' when a
+   *  system package manager owns the install (updates then happen outside the
+   *  app), empty otherwise. */
   install_kind?: string;
+  /** pacman/apt/dnf when install_kind is 'package'. */
+  package_manager?: string;
 }
 
 const POLL_MS = 30_000;

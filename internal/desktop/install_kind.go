@@ -32,3 +32,38 @@ func InstalledViaMSI() bool {
 	}
 	return strings.EqualFold(filepath.Clean(filepath.Dir(exePath)), installDir)
 }
+
+// PackageManager reports which system package manager (pacman, apt, dnf) owns
+// the running executable, or "" for AppImage, tarball, MSI and portable
+// installs.
+//
+// Package-owned installs are never updated from inside the app: the package
+// manager owns those files, and unpacking a release over /usr/bin/prism leaves
+// its file database describing bytes it did not install. See
+// platform.PackageManager for how ownership is proven.
+func PackageManager() string {
+	return platform.PackageManager()
+}
+
+// InstalledViaPackage reports whether a system package manager owns this copy.
+func InstalledViaPackage() bool {
+	return PackageManager() != ""
+}
+
+// PackageUpdateCommand returns the command a user of a package-owned install
+// runs instead of clicking Update. It is deliberately short: the tray menu and
+// the admin UI show it beside the version.
+func PackageUpdateCommand(manager string) string {
+	switch manager {
+	case "pacman":
+		// prism-bin is an AUR package, so the AUR helper is what refreshes it;
+		// pacman -Syu alone would only cover a future OPR version.
+		return "yay -Syu"
+	case "apt":
+		return "sudo apt upgrade prism"
+	case "dnf":
+		return "sudo dnf upgrade prism"
+	default:
+		return "your package manager"
+	}
+}

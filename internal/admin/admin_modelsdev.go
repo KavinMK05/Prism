@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -77,9 +79,10 @@ type modelsDevModelInfo struct {
 		Context int `json:"context"`
 		Output  int `json:"output"`
 	} `json:"limit"`
-	Reasoning        bool `json:"reasoning"`
-	ToolCall         bool `json:"tool_call"`
-	StructuredOutput bool `json:"structured_output"`
+	Reasoning        bool           `json:"reasoning"`
+	ToolCall         bool           `json:"tool_call"`
+	StructuredOutput bool           `json:"structured_output"`
+	Cost             *modelsDevCost `json:"cost"`
 	Modalities       *struct {
 		Input  []string `json:"input"`
 		Output []string `json:"output"`
@@ -131,9 +134,46 @@ func modelsDevResultFromModel(m modelsDevModelInfo, providerID, searchID string)
 // hanging the admin UI's "Fetch" indefinitely.
 var modelsDevClient = &http.Client{Timeout: 30 * time.Second}
 
-// fetchModelsDevAPI downloads and parses the models.dev provider index into a
-// raw map of provider-key -> provider JSON.
+// modelsDevCacheTTL bounds how long the downloaded models.dev index is reused.
+// The index is ~7 MB and pricing changes rarely, so repeated model lookups and
+// cost-tab refreshes share one download instead of re-fetching on every call.
+const modelsDevCacheTTL = time.Hour
+
+var (
+	modelsDevCacheMu      sync.Mutex
+	modelsDevRawCache     map[string]json.RawMessage
+	modelsDevRawFetchedAt time.Time
+)
+
+// fetchModelsDevAPI downloads (or reuses a recent cached copy of) the models.dev
+// provider index.
 func fetchModelsDevAPI() (map[string]json.RawMessage, error) {
+	raw, _, err := getModelsDevAPI(false)
+	return raw, err
+}
+
+// getModelsDevAPI returns the models.dev index, its fetch time and any error.
+// force bypasses the TTL; a failed download falls back to the last good copy.
+func getModelsDevAPI(force bool) (map[string]json.RawMessage, time.Time, error) {
+	modelsDevCacheMu.Lock()
+	defer modelsDevCacheMu.Unlock()
+	if !force && modelsDevRawCache != nil && time.Since(modelsDevRawFetchedAt) < modelsDevCacheTTL {
+		return modelsDevRawCache, modelsDevRawFetchedAt, nil
+	}
+	raw, err := downloadModelsDevAPI()
+	if err != nil {
+		if modelsDevRawCache != nil {
+			log.Printf("[models.dev] refresh failed, using cached index from %s: %v", modelsDevRawFetchedAt.Format(time.RFC3339), err)
+			return modelsDevRawCache, modelsDevRawFetchedAt, nil
+		}
+		return nil, time.Time{}, err
+	}
+	modelsDevRawCache = raw
+	modelsDevRawFetchedAt = time.Now()
+	return modelsDevRawCache, modelsDevRawFetchedAt, nil
+}
+
+func downloadModelsDevAPI() (map[string]json.RawMessage, error) {
 	resp, err := modelsDevClient.Get("https://models.dev/api.json")
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch models.dev: %w", err)

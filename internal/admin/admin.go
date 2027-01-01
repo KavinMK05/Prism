@@ -161,6 +161,9 @@ func StartAdminServer(adminAssets embed.FS, cfg *config.Config, port string) {
 	// API: Get distinct models and providers for filters
 	mux.HandleFunc("/admin/stats/filters", handleStatsFilters)
 
+	// API: Estimated model costs from persisted token usage + models.dev pricing
+	mux.HandleFunc("/admin/cost", handleCost)
+
 	// API: Model info from models.dev (fetched directly to work when proxy is off)
 	mux.HandleFunc("/admin/model-info", handleModelInfo)
 

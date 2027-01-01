@@ -28,6 +28,10 @@ func MSIInstallDir() string {
 	return msiInstallDir(registry.LOCAL_MACHINE, registry.QUERY_VALUE|registry.WOW64_64KEY)
 }
 
+// PackageManager is always empty on Windows: package ownership is expressed by
+// the MSI markers above, not by a package manager database.
+func PackageManager() string { return "" }
+
 func msiInstallDir(root registry.Key, access uint32) string {
 	k, err := registry.OpenKey(root, markerKey, access)
 	if err != nil {

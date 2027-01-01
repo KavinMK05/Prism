@@ -151,6 +151,14 @@ open Prism.app
 # or from the DMG: drag Prism.app to /Applications, then open it
 ```
 
+**Linux (Arch / Omarchy):**
+
+```bash
+yay -S prism-proxy-bin
+```
+
+The system package installs the binary, launcher icon and desktop entry. Updates come from the package manager (`yay -Syu`), not from inside the app — a package-owned install disables its own updater and shows the command in the tray and admin UI instead, so pacman's file database stays consistent. Prefer a single self-updating file? Use the AppImage or the release tarball; those update themselves in place. The tray icon needs a StatusNotifier host, which Omarchy's Waybar provides with its `tray` module.
+
 That's it. Prism starts on `http://127.0.0.1:11434` and a system tray icon appears. A web admin UI is available at `http://127.0.0.1:8765/admin`.
 
 #### Uninstalling on Windows
@@ -389,6 +397,7 @@ The admin UI provides:
 | **Models** | Edit model remapping — default model, known models with per-model provider, reasoning toggle, capabilities (tools/vision/struct), context length, max output tokens, reasoning effort levels, and aliases. **Auto-fill** — type a model name, search, and click to populate all fields automatically (models.dev; Ollama Cloud from `/api/tags` + `/api/show`). |
 | **Agents** | One-click setup/restore for Claude Code, Codex Desktop, Factory Droid, OpenCode, ZCode, Empryo, Hermes and DeepSeek Harness. Claude Code includes per-tier model selectors (opus, sonnet, haiku, subagent). |
 | **Stats** | Live and historical performance dashboard (see below) |
+| **Cost** | Estimated spend per model from stored token usage priced with [models.dev](https://models.dev) rates, including prompt-cache discounts, context-size tiers, and per-provider/client breakdowns |
 | **Proxy** | Start, stop, and restart the proxy; view status; toggle auto-start at login |
 | **SearXNG** | Managed local metasearch — **free unlimited web search with no API keys or rate limits**. Start, stop, and restart the managed SearXNG metasearch instance; toggle auto-start on Prism launch; structured editor for the user-tunable subset of `settings.yml` (server / search / UI). First Start bootstraps an isolated Python venv and installs SearXNG (~80 MB); if no system Python ≥3.11 is found, Prism downloads a [python-build-standalone](https://github.com/astral-sh/python-build-standalone) interpreter (≥3.11) first. |
 | **Logs** | Live tail of the last 200 log lines |
@@ -413,6 +422,20 @@ The **Stats** tab surfaces every metric about your proxy usage:
 | **Data Management** | One-click **Clear All Stats** button to wipe all persisted history |
 
 All request data and TPS snapshots are persisted to the stats database (`%APPDATA%\prism\stats.db` on Windows, `~/Library/Application Support/prism/stats.db` on macOS — SQLite, WAL mode) so the dashboard survives proxy restarts and page refreshes. Charts are rendered with Chart.js and automatically adapt to light/dark theme.
+
+### Cost Dashboard
+
+The **Cost** tab under Analytics estimates spend from the same persisted request rows:
+
+| Section | What it shows |
+|---|---|
+| **Summary cards** | Estimated total cost, input (non-cached) cost, cache-read cost, output cost, and cache savings, with request count, average cost per request, and cache hit rate |
+| **Cost charts** | Stacked input/cache/output bars per day (or adaptive 5/30/60-minute buckets for ranges of 24 hours or less) plus a monthly cost line |
+| **Cost by Model** | Per-model requests, tokens (input / cached / output), cost breakdown, effective per-1M rates, and how each model was priced (`Priced as …`, `Estimated using …`, free tier, local, or unpriced) |
+| **Cost by Client** | Per-client request counts, total cost, and share of spend |
+| **Pricing Source** | Shows when the models.dev snapshot was fetched and lets you force a refresh |
+
+Pricing comes from models.dev (`https://models.dev/api.json`, cached in memory for an hour). Cached input tokens are billed at each model's `cache_read` rate when published (falling back to the regular input rate), and context-size tiers such as `context_over_200k` apply per request based on input token count. Costs are computed at query time with current rates, so historical rows are estimates rather than invoice records. Codex OAuth usage is shown at equivalent OpenAI API rates; local/self-hosted providers cost $0, and free-suffix models (`:free` / `-free`) never inherit a paid sibling's rates.
 
 ### Client detection
 
@@ -664,6 +687,7 @@ Map incoming model names to different upstream models.
 | `GET` | `/api/model-info` | None | Look up model details (models.dev; `?provider=ollama_cloud` reads Ollama's `/api/show`) |
 | `GET` | `/admin/model-info` | None | Look up model details, scoped to a provider (Ollama Cloud reads Ollama's `/api/show`) |
 | `GET` | `/admin/model-search` | None | Search models for a provider (Ollama Cloud searches `/api/tags`) |
+| `GET` | `/admin/cost` | None | Estimated model costs from persisted usage + models.dev pricing (`?from&to&provider&model&client&refresh=1`) |
 | `POST` | `/v1/messages/count_tokens` | `x-api-key` header | Returns 404 (not supported upstream) |
 
 ## Translation support
@@ -886,6 +910,13 @@ CGO_ENABLED=1 go build -ldflags="-X main.version=dev" -o prism .
 # Or use the build script to create a signed .app bundle and DMG:
 ./scripts/build-darwin.sh
 ```
+
+**Linux:**
+```bash
+CGO_ENABLED=0 go build -ldflags="-X main.version=dev" -o prism .
+```
+
+The AUR package is in `packaging/aur/prism-proxy-bin` (`PKGBUILD` plus the generated `.SRCINFO`); `packaging/aur/README.md` covers the per-release bump, the local build check and publishing to the AUR.
 
 ## Verification
 

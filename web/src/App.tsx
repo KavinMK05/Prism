@@ -9,14 +9,16 @@ import OAuthPanel from './components/OAuthPanel';
 import ProviderPanel from './components/ProviderPanel';
 import ModelsPanel from './components/ModelsPanel';
 import StatsPanel from './components/StatsPanel';
+import CostPanel from './components/CostPanel';
 import ConnectPanel from './components/ConnectPanel';
 import StarPrompt from './components/StarPrompt';
 import AnalyticsBanner from './components/AnalyticsBanner';
 import UpdateToast from './components/UpdateToast';
 import { useUpdateStatus, DownloadIcon } from './lib/useUpdateStatus.tsx';
+import { packageUpdateCommand } from './lib/packageUpdate';
 import { api } from './api';
 
-type TabId = 'provider' | 'oauth' | 'models' | 'stats' | 'agents' | 'proxy' | 'searxng' | 'search' | 'mcp' | 'connect';
+type TabId = 'provider' | 'oauth' | 'models' | 'stats' | 'cost' | 'agents' | 'proxy' | 'searxng' | 'search' | 'mcp' | 'connect';
 
 interface Tab {
   id: TabId;
@@ -135,13 +137,25 @@ const TABS: Tab[] = [
       </svg>
     ),
   },
+  {
+    id: 'cost',
+    label: 'Cost',
+    icon: (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M15 9.5c-.5-1-1.6-1.5-3-1.5-1.7 0-3 1-3 2.25 0 1.5 1.4 2 3 2.25 1.6.25 3 .75 3 2.25 0 1.25-1.3 2.25-3 2.25-1.4 0-2.5-.5-3-1.5" />
+        <line x1="12" y1="6" x2="12" y2="8" />
+        <line x1="12" y1="16" x2="12" y2="18" />
+      </svg>
+    ),
+  },
 ];
 
 const SECTIONS: { label: string; tabs: TabId[] }[] = [
   { label: 'Connect', tabs: ['connect'] },
   { label: 'Configuration', tabs: ['provider', 'models', 'agents'] },
   { label: 'Integrations', tabs: ['oauth', 'mcp', 'proxy', 'searxng', 'search'] },
-  { label: 'Analytics', tabs: ['stats'] },
+  { label: 'Analytics', tabs: ['stats', 'cost'] },
 ];
 
 export default function App() {
@@ -190,6 +204,7 @@ export default function App() {
       case 'oauth': return <OAuthPanel />;
       case 'models': return <ModelsPanel />;
       case 'stats': return <StatsPanel />;
+      case 'cost': return <CostPanel />;
       case 'agents': return <AgentsPanel />;
       case 'proxy': return <ProxyPanel />;
       case 'searxng': return <SearXNGPanel />;
@@ -240,7 +255,18 @@ export default function App() {
         </nav>
 
         <div className="mt-auto pt-4 flex flex-col gap-2">
-          {updateAvailable && (
+          {updateAvailable && (appUpdate?.install_kind === 'package' ? (
+            <div
+              className="w-full flex items-center gap-2 px-2.5 py-2 rounded-md border border-border bg-accent text-sm font-medium text-accent-foreground"
+              title={`Prism is installed by ${appUpdate!.package_manager ?? 'a package manager'}; update outside the app to keep its package database consistent.`}
+            >
+              <DownloadIcon className="w-[16px] h-[16px]" />
+              <span className="truncate">Update available</span>
+              <span className="ml-auto text-[11px] font-semibold text-muted-foreground whitespace-nowrap">
+                {packageUpdateCommand(appUpdate!.package_manager)}
+              </span>
+            </div>
+          ) : (
             <button
               className="w-full flex items-center gap-2 px-2.5 py-2 rounded-md border border-border bg-accent text-sm font-medium text-accent-foreground hover:bg-primary hover:text-primary-foreground hover:border-primary transition-colors disabled:opacity-60"
               onClick={startUpdate}
@@ -253,7 +279,7 @@ export default function App() {
                 {updating ? '\u2026' : appUpdate!.version.replace(/^v/, '')}
               </span>
             </button>
-          )}
+          ))}
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-1.5 px-2 text-xs font-medium text-muted-foreground">
               <span className={`w-2 h-2 rounded-full inline-block ${running ? 'bg-green-500 shadow-[0_0_0_3px_rgba(34,197,94,0.18)]' : 'bg-destructive'}`} />
