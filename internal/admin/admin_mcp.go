@@ -18,6 +18,7 @@ import (
 	"ollama-proxy/internal/config"
 	"ollama-proxy/internal/db"
 	"ollama-proxy/internal/mcp"
+	"ollama-proxy/internal/selfmcp"
 )
 
 // The MCP admin API manages Prism's MCP gateway: the upstream servers, their
@@ -102,7 +103,50 @@ func handleMCPConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	servers := make([]map[string]interface{}, 0, len(redacted.MCP.Servers))
+	servers := make([]map[string]interface{}, 0, len(redacted.MCP.Servers)+1)
+	prismEnabled := cfg.MCP.PrismEnabled()
+	prismWrites := cfg.MCP.PrismAllowWrites()
+	prismEffectiveWrites := prismEnabled && prismWrites
+	prismAllowed := []string{}
+	for agent, ids := range cfg.MCP.AgentServers {
+		for _, id := range ids {
+			if id == config.MCPBuiltinPrismID {
+				prismAllowed = append(prismAllowed, agent)
+			}
+		}
+	}
+	sort.Strings(prismAllowed)
+	prismTools := make([]string, 0)
+	for _, t := range selfmcp.Tools(prismEffectiveWrites) {
+		prismTools = append(prismTools, mcp.NamespacedToolName(selfmcp.BuiltinServerID, t.Name))
+	}
+	prismState := config.MCPStateDisabled
+	if prismEnabled {
+		prismState = config.MCPStateReady
+	}
+	servers = append(servers, map[string]interface{}{
+		"server": map[string]interface{}{
+			"id":        config.MCPBuiltinPrismID,
+			"name":      "Prism",
+			"transport": "builtin",
+			"source":    "builtin",
+			"enabled":   prismEnabled,
+			"auth_mode": config.MCPAuthNone,
+		},
+		"agents": prismAllowed,
+		"status": mcp.ServerStatus{
+			ID:         config.MCPBuiltinPrismID,
+			Name:       "Prism",
+			Transport:  "builtin",
+			AuthMode:   config.MCPAuthNone,
+			Source:     "builtin",
+			Enabled:    prismEnabled,
+			State:      prismState,
+			ToolCount:  len(prismTools),
+			Tools:      prismTools,
+			Authorized: true,
+		},
+	})
 	for _, s := range redacted.MCP.Servers {
 		if s == nil {
 			continue
@@ -152,6 +196,7 @@ func handleMCPConfig(w http.ResponseWriter, r *http.Request) {
 		"proxy_running":          proxyRunning,
 		"default_idle_timeout":   config.MCPDefaultIdleTimeoutSec,
 		"registry_url":           mcp.RegistryBaseURL,
+		"prism_allow_writes":     prismWrites,
 	}
 	encodeJSON(w, map[string]interface{}{
 		"servers":    servers,
@@ -291,6 +336,10 @@ func handleMCPServerUpdate(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, "invalid JSON: "+err.Error(), 400)
 		return
 	}
+	if req.ID == config.MCPBuiltinPrismID {
+		writeJSONError(w, "Prism is a built-in server and is managed separately", 400)
+		return
+	}
 	apply := func(srv *config.MCPServerConfig) error {
 		if name := strings.TrimSpace(req.Name); name != "" {
 			srv.Name = name
@@ -407,6 +456,10 @@ func handleMCPServerRemove(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, "invalid JSON: "+err.Error(), 400)
 		return
 	}
+	if req.ID == config.MCPBuiltinPrismID {
+		writeJSONError(w, "Prism is a built-in server and cannot be removed", 400)
+		return
+	}
 	notFound := false
 	cfg, err := config.Update(func(fresh *config.Config) error {
 		if !fresh.RemoveMCPServer(req.ID) {
@@ -438,6 +491,10 @@ func handleMCPServerEnable(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := readJSONBody(r, &req); err != nil {
 		writeJSONError(w, "invalid JSON: "+err.Error(), 400)
+		return
+	}
+	if req.ID == config.MCPBuiltinPrismID {
+		writeJSONError(w, "Prism is a built-in server and is managed separately", 400)
 		return
 	}
 	notFound := false
@@ -479,6 +536,10 @@ func handleMCPServerControl(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Action == "" {
 		writeJSONError(w, "missing action", 400)
+		return
+	}
+	if req.ID == config.MCPBuiltinPrismID {
+		writeJSONError(w, "Prism is a built-in server and has no upstream connection to control", 400)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
@@ -1127,6 +1188,49 @@ func handleMCPAgentSetup(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleMCPPrism updates the built-in Prism self-MCP server switches.
+func handleMCPPrism(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPut && r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	var req struct {
+		Enabled     *bool `json:"enabled"`
+		AllowWrites *bool `json:"allow_writes"`
+	}
+	if err := readJSONBody(r, &req); err != nil {
+		writeJSONError(w, "invalid JSON: "+err.Error(), 400)
+		return
+	}
+	if req.Enabled == nil && req.AllowWrites == nil {
+		writeJSONError(w, "no Prism MCP settings provided", 400)
+		return
+	}
+	cfg, err := config.Update(func(fresh *config.Config) error {
+		mcpCfg := fresh.EnsureMCP()
+		if mcpCfg.Prism == nil {
+			mcpCfg.Prism = &config.PrismMCPConfig{}
+		}
+		if req.Enabled != nil {
+			mcpCfg.Prism.Enabled = *req.Enabled
+		}
+		if req.AllowWrites != nil {
+			mcpCfg.Prism.AllowWrites = *req.AllowWrites
+		}
+		return nil
+	})
+	if err != nil {
+		writeJSONError(w, "save failed: "+err.Error(), 500)
+		return
+	}
+	config.SetCurrent(cfg)
+	encodeJSON(w, map[string]interface{}{
+		"status":       "ok",
+		"enabled":      cfg.MCP.PrismEnabled(),
+		"allow_writes": cfg.MCP.PrismAllowWrites(),
+	})
+}
+
 // handleMCPSettings stores gateway-wide settings.
 func handleMCPSettings(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPut {
@@ -1199,6 +1303,9 @@ func preserveMCPSecrets(cur, next *config.Config) {
 	}
 	if next.MCP.AutoConnect == nil {
 		next.MCP.AutoConnect = cur.MCP.AutoConnect
+	}
+	if next.MCP.Prism == nil {
+		next.MCP.Prism = cur.MCP.Prism
 	}
 	if next.MCP.IdleTimeoutSec <= 0 {
 		next.MCP.IdleTimeoutSec = cur.MCP.IdleTimeoutSec

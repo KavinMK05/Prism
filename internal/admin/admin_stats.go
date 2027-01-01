@@ -53,13 +53,19 @@ func handleStatsHistory(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", 405)
 		return
 	}
+	payload := statsHistoryPayload(
+		r.URL.Query().Get("from"),
+		r.URL.Query().Get("to"),
+		r.URL.Query().Get("provider"),
+		r.URL.Query().Get("model"),
+		r.URL.Query().Get("client"),
+	)
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(payload)
+}
 
+func statsHistoryPayload(fromStr, toStr, provider, model, client string) map[string]interface{} {
 	now := time.Now()
-	fromStr := r.URL.Query().Get("from")
-	toStr := r.URL.Query().Get("to")
-	provider := r.URL.Query().Get("provider")
-	model := r.URL.Query().Get("model")
-	client := r.URL.Query().Get("client")
 
 	// Parse from/to as either full datetime or date-only. When date-only,
 	// "to" is inclusive end-of-day (+24h). When datetime, "to" is exact.
@@ -121,8 +127,7 @@ func handleStatsHistory(w http.ResponseWriter, r *http.Request) {
 	heatmapFrom := now.AddDate(0, 0, -365).Unix()
 	heatmap, _ := db.GetDailyTokens(heatmapFrom, heatmapTo, provider, model, client)
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	return map[string]interface{}{
 		"daily_tokens":   daily,
 		"monthly_tokens": monthly,
 		"tps_history":    tpsHist,
@@ -131,7 +136,7 @@ func handleStatsHistory(w http.ResponseWriter, r *http.Request) {
 		"heatmap_tokens": heatmap,
 		"hourly_tokens":  hourly,
 		"has_hourly":     hasHourly,
-	})
+	}
 }
 
 func handleStatsClear(w http.ResponseWriter, r *http.Request) {
@@ -152,6 +157,11 @@ func handleStatsFilters(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", 405)
 		return
 	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(statsFiltersPayload())
+}
+
+func statsFiltersPayload() map[string]interface{} {
 	models, _ := db.GetDistinctModels()
 	dbProviders, _ := db.GetDistinctProviders()
 	clients, _ := db.GetDistinctClients()
@@ -214,10 +224,9 @@ func handleStatsFilters(w http.ResponseWriter, r *http.Request) {
 		return sortedProviders[i].Name < sortedProviders[j].Name
 	})
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	return map[string]interface{}{
 		"models":    models,
 		"providers": sortedProviders,
 		"clients":   clients,
-	})
+	}
 }

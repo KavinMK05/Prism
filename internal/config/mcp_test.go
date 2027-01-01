@@ -42,6 +42,40 @@ func TestMCPIDFromName(t *testing.T) {
 	}
 }
 
+func TestPrismMCPConfigAccessorsAndClone(t *testing.T) {
+	var nilCfg *MCPConfig
+	if nilCfg.PrismEnabled() || nilCfg.PrismAllowWrites() {
+		t.Fatal("nil MCP config must report Prism disabled")
+	}
+	cfg := &Config{}
+	m := cfg.EnsureMCP()
+	m.AgentServers["claude-code"] = []string{"prism", "notion"}
+	if m.PrismEnabledForAgent("claude-code") {
+		t.Fatal("Prism must be disabled by default")
+	}
+	m.Prism = &PrismMCPConfig{Enabled: true, AllowWrites: true}
+	if !m.PrismEnabledForAgent("") {
+		t.Fatal("aggregate endpoint should see enabled Prism")
+	}
+	if !m.PrismEnabledForAgent("claude-code") {
+		t.Fatal("granted agent should see enabled Prism")
+	}
+	if m.PrismEnabledForAgent("other") {
+		t.Fatal("ungranted agent must not see Prism")
+	}
+	if !m.PrismAllowWritesForAgent("claude-code") || m.PrismAllowWritesForAgent("other") {
+		t.Fatal("writes must require both global allow and agent grant")
+	}
+	cp := cfg.Clone()
+	if cp.MCP == nil || cp.MCP.Prism == nil || *cp.MCP.Prism != *m.Prism {
+		t.Fatal("Clone did not copy Prism config")
+	}
+	cp.MCP.Prism.Enabled = false
+	if !m.PrismEnabled() {
+		t.Fatal("Clone shared the Prism pointer")
+	}
+}
+
 func TestUniqueMCPIDReservesPrism(t *testing.T) {
 	cfg := &Config{}
 	m := cfg.EnsureMCP()

@@ -106,6 +106,7 @@ func runProxyServer() {
 	// the flow runs here, in the process that owns the upstream connections.
 	mcpManager.SetAutoAuthorize(mcpManager.AutoAuthorize)
 	mcpGateway := mcp.NewGateway(mcpManager, config.Current)
+	mcpGateway.SetSelfTools(mcp.NewPrismSelfTools())
 	agents.SyncAllAgentMCP(agents.ParseIntOr(port, 11434))
 
 	router := proxy.NewRouter(cfg, modelRemap)
@@ -129,8 +130,11 @@ func runProxyServer() {
 			http.Error(w, "method not allowed", 405)
 			return
 		}
+		cfg := config.Load()
+		config.Publish(cfg)
 		router.ReloadModelRemapping()
 		router.ReloadConfig()
+		search.Global.Reload(cfg.Search)
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 	})

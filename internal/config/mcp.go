@@ -43,6 +43,17 @@ const (
 	MCPRegistryOfficialURL = "https://registry.modelcontextprotocol.io"
 )
 
+// MCPBuiltinPrismID is the reserved id for Prism's own built-in MCP tools.
+const MCPBuiltinPrismID = "prism"
+
+// PrismMCPConfig controls the built-in Prism self-MCP server. Reads are
+// opt-in per agent through AgentServers; writes additionally require the
+// global AllowWrites switch.
+type PrismMCPConfig struct {
+	Enabled     bool `json:"enabled,omitempty"`
+	AllowWrites bool `json:"allow_writes,omitempty"`
+}
+
 // MCPRegistrySource is one registry Prism can search for servers. Every source
 // speaks the official registry's OpenAPI shape (GET /v0.1/servers), which is
 // what makes a private or org registry a drop-in addition rather than a new
@@ -216,6 +227,44 @@ type MCPConfig struct {
 	// opens, and the call that hit needs_auth is retried once the user
 	// approves. A pointer so an explicit false survives a save; nil is on.
 	AutoConnect *bool `json:"auto_connect,omitempty"`
+
+	// Prism is the built-in Prism self-MCP server. Nil means disabled.
+	Prism *PrismMCPConfig `json:"prism,omitempty"`
+}
+
+// PrismEnabled reports whether the built-in Prism server is enabled globally.
+func (m *MCPConfig) PrismEnabled() bool {
+	return m != nil && m.Prism != nil && m.Prism.Enabled
+}
+
+// PrismAllowWrites reports whether the stored write-tools switch is on.
+// Endpoints must also have Prism tools enabled; use PrismAllowWritesForAgent.
+func (m *MCPConfig) PrismAllowWrites() bool {
+	return m != nil && m.Prism != nil && m.Prism.AllowWrites
+}
+
+// PrismEnabledForAgent reports whether an endpoint may see Prism's built-in
+// tools. The aggregate endpoint ("") follows the global switch; a per-agent
+// endpoint also needs "prism" in that agent's allowlist.
+func (m *MCPConfig) PrismEnabledForAgent(agent string) bool {
+	if !m.PrismEnabled() {
+		return false
+	}
+	if agent == "" {
+		return true
+	}
+	for _, id := range m.AgentServers[agent] {
+		if id == MCPBuiltinPrismID {
+			return true
+		}
+	}
+	return false
+}
+
+// PrismAllowWritesForAgent reports whether an endpoint may call Prism write
+// tools: reads must be enabled for that endpoint and writes globally allowed.
+func (m *MCPConfig) PrismAllowWritesForAgent(agent string) bool {
+	return m.PrismAllowWrites() && m.PrismEnabledForAgent(agent)
 }
 
 // AutoConnectEnabled reports whether Prism may start an OAuth sign-in on its
@@ -256,6 +305,10 @@ func cloneMCP(m *MCPConfig) *MCPConfig {
 	if m.AutoConnect != nil {
 		v := *m.AutoConnect
 		cp.AutoConnect = &v
+	}
+	if m.Prism != nil {
+		v := *m.Prism
+		cp.Prism = &v
 	}
 	cp.Registries = make([]*MCPRegistrySource, len(m.Registries))
 	for i, r := range m.Registries {
