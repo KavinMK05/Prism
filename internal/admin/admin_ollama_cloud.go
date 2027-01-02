@@ -348,7 +348,9 @@ func fetchOllamaCloudModelInfo(modelID string) (*modelsDevResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	return mergeOllamaShowResult(modelID, info, modelsDevExactModel(modelID, ollamaCloudProviderID)), nil
+	merged := mergeOllamaShowResult(modelID, info, modelsDevExactModel(modelID, ollamaCloudProviderID))
+	enrichResultPricing(merged, modelID, ollamaCloudProviderID)
+	return merged, nil
 }
 
 // mergeOllamaShowResult combines POST /api/show with the models.dev entry for
@@ -373,6 +375,11 @@ func mergeOllamaShowResult(modelID string, info *ollamaShowInfo, dev *modelsDevR
 		result.Name = dev.Name
 		result.MaxOutputTokens = dev.MaxOutputTokens
 		result.StructuredOutput = dev.StructuredOutput
+		result.Pricing = dev.Pricing
+		result.Free = dev.Free
+		result.PricingMatch = dev.PricingMatch
+		result.PricingProvider = dev.PricingProvider
+		result.PricingModel = dev.PricingModel
 		if len(result.ReasoningEffort) == 0 {
 			result.ReasoningEffort = dev.ReasoningEffort
 		}

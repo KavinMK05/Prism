@@ -394,7 +394,7 @@ The admin UI provides:
 |---|---|
 | **Provider** | Select default provider, set API keys, add/edit/remove custom providers |
 | **OAuth** | Manage Codex (OpenAI) accounts — sign in, view session/weekly usage percentages, activate, or remove accounts |
-| **Models** | Edit model remapping — default model, known models with per-model provider, reasoning toggle, capabilities (tools/vision/struct), context length, max output tokens, reasoning effort levels, and aliases. **Auto-fill** — type a model name, search, and click to populate all fields automatically (models.dev; Ollama Cloud from `/api/tags` + `/api/show`). |
+| **Models** | Edit model remapping — default model, known models with per-model provider, reasoning toggle, capabilities (tools/vision/struct), context length, max output tokens, reasoning effort levels, and aliases. **Auto-fill** — type a model name, search, and click to populate all fields automatically (models.dev; Ollama Cloud from `/api/tags` + `/api/show`), with the model's models.dev pricing (input/output/cache-read per 1M tokens) shown in the Add Model drawer. |
 | **Agents** | One-click setup/restore for Claude Code, Codex Desktop, Factory Droid, OpenCode, ZCode, Empryo, Hermes and DeepSeek Harness. Claude Code includes per-tier model selectors (opus, sonnet, haiku, subagent). |
 | **Stats** | Live and historical performance dashboard (see below) |
 | **Cost** | Estimated spend per model from stored token usage priced with [models.dev](https://models.dev) rates, including prompt-cache discounts, context-size tiers, and per-provider/client breakdowns |

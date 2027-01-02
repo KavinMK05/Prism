@@ -59,16 +59,21 @@ func modelsDevMatchProviders(prismProviderID string, allProviderKeys []string) [
 
 // modelsDevResult holds a parsed models.dev model entry.
 type modelsDevResult struct {
-	ID               string   `json:"id"`
-	Name             string   `json:"name"`
-	ContextLength    int      `json:"context_length"`
-	MaxOutputTokens  int      `json:"max_output_tokens"`
-	Reasoning        bool     `json:"reasoning"`
-	ToolCall         bool     `json:"tool_calling"`
-	StructuredOutput bool     `json:"structured_output"`
-	Vision           bool     `json:"vision"`
-	ReasoningEffort  []string `json:"reasoning_effort,omitempty"`
-	ProviderID       string   `json:"provider_id"`
+	ID               string            `json:"id"`
+	Name             string            `json:"name"`
+	ContextLength    int               `json:"context_length"`
+	MaxOutputTokens  int               `json:"max_output_tokens"`
+	Reasoning        bool              `json:"reasoning"`
+	ToolCall         bool              `json:"tool_calling"`
+	StructuredOutput bool              `json:"structured_output"`
+	Vision           bool              `json:"vision"`
+	ReasoningEffort  []string          `json:"reasoning_effort,omitempty"`
+	ProviderID       string            `json:"provider_id"`
+	Pricing          *pricingRatesInfo `json:"pricing,omitempty"`
+	Free             bool              `json:"free,omitempty"`
+	PricingMatch     string            `json:"pricing_match,omitempty"`
+	PricingProvider  string            `json:"pricing_provider,omitempty"`
+	PricingModel     string            `json:"pricing_model,omitempty"`
 }
 
 // modelsDevModelInfo is one model entry inside a models.dev provider.
@@ -118,6 +123,17 @@ func modelsDevResultFromModel(m modelsDevModelInfo, providerID, searchID string)
 		ToolCall:         m.ToolCall,
 		StructuredOutput: m.StructuredOutput,
 		Vision:           vision,
+	}
+	if costPricing := pricingFromDev(m.Cost); costPricing != nil {
+		result.Pricing = pricingRatesInfoFromModel(costPricing)
+		result.Free = isFreeModelID(m.ID) || isZeroPricing(costPricing)
+		if !result.Free {
+			result.PricingMatch = "provider"
+			result.PricingProvider = providerID
+			result.PricingModel = m.ID
+		}
+	} else if isFreeModelID(m.ID) {
+		result.Free = true
 	}
 	if m.Reasoning {
 		efforts := []string{"low", "medium", "high"}
@@ -203,7 +219,11 @@ func FetchModelsDevModel(modelID, prismProvider string) (*modelsDevResult, error
 	if err != nil {
 		return nil, err
 	}
-	return matchModelsDevModel(raw, modelID, prismProvider), nil
+	result := matchModelsDevModel(raw, modelID, prismProvider)
+	if result != nil {
+		enrichResultPricing(result, modelID, prismProvider)
+	}
+	return result, nil
 }
 
 // matchModelsDevModel is the pure, I/O-free matcher over a parsed models.dev
@@ -387,6 +407,11 @@ func WriteModelsDevResult(w http.ResponseWriter, result *modelsDevResult) {
 		"structured_outputs": result.StructuredOutput,
 		"vision":             result.Vision,
 		"reasoning_effort":   result.ReasoningEffort,
+		"pricing":            result.Pricing,
+		"free":               result.Free,
+		"pricing_match":      result.PricingMatch,
+		"pricing_provider":   result.PricingProvider,
+		"pricing_model":      result.PricingModel,
 	})
 }
 

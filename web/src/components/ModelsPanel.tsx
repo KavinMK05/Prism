@@ -8,6 +8,17 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrig
 import { Checkbox } from '@/components/ui/checkbox';
 import { Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerFooter, DrawerHeader, DrawerTitle, DrawerTrigger } from '@/components/ui/drawer';
 
+type ModelPricing = { input: number; output: number; cache_read: number; cache_write?: number; tiered?: boolean };
+type ModelPricingInfo = { pricing: ModelPricing | null; free: boolean; match?: string; provider?: string; model?: string };
+
+function formatRate(rate: number | undefined): string {
+  if (rate == null) return '—';
+  if (rate === 0) return '$0';
+  if (rate < 0.001) return '<$0.001';
+  const s = rate >= 1 ? rate.toFixed(2) : rate.toFixed(3);
+  return '$' + s.replace(/\.?0+$/, '');
+}
+
 function getProviderDisplayName(providerId: string, config: any): string {
   if (!config) return providerId;
   if (providerId === 'ollama_cloud') return 'Ollama Cloud';
@@ -57,11 +68,13 @@ export default function ModelsPanel() {
   const [searchResults, setSearchResults] = useState<any[]>([]);
   const [showDropdown, setShowDropdown] = useState(false);
   const [newModel, setNewModel] = useState({ id: '', provider: '', api: 'chat_completions', ctxLen: '', maxOut: '', effort: '', reasoning: false, toolCall: false, struct: false, vision: false, preservation: '', infoStatus: '' });
+  const [modelPricing, setModelPricing] = useState<ModelPricingInfo | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [newAliasFrom, setNewAliasFrom] = useState('');
   const [newAliasTo, setNewAliasTo] = useState('');
   const [editStates, setEditStates] = useState<Record<number, any>>({});
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const modelInfoReq = useRef(0);
 
   const loadConfig = useCallback(async () => { setConfig(await api('/config')); }, []);
   const loadRemap = useCallback(async () => { setRemap(await api('/model-remap')); }, []);
@@ -164,6 +177,8 @@ export default function ModelsPanel() {
   const onSearchInput = (val: string) => {
     setSearchQuery(val);
     setNewModel(prev => ({ ...prev, id: val }));
+    modelInfoReq.current++;
+    setModelPricing(null);
     if (searchTimer.current) clearTimeout(searchTimer.current);
     if (!val.trim()) { setShowDropdown(false); return; }
     searchTimer.current = setTimeout(() => doModelSearch(val), 250);
@@ -180,14 +195,25 @@ export default function ModelsPanel() {
     const modelId = id || newModel.id;
     if (!modelId.trim()) return;
     const source = getModelInfoSourceLabel(newModel.provider);
+    const reqId = ++modelInfoReq.current;
     setNewModel(prev => ({ ...prev, infoStatus: 'Fetching...' }));
+    setModelPricing(null);
     try {
       const res = await fetch('/admin/model-info?id=' + encodeURIComponent(modelId) + (newModel.provider ? '&provider=' + encodeURIComponent(newModel.provider) : ''));
+      if (reqId !== modelInfoReq.current) return;
       if (!res.ok) throw new Error(await res.text());
       const data = await res.json();
+      if (reqId !== modelInfoReq.current) return;
       if (!data.found) { setNewModel(prev => ({ ...prev, infoStatus: 'Model not found on ' + source })); return; }
+      setModelPricing({
+        pricing: data.pricing || null,
+        free: !!data.free,
+        match: data.pricing_match || '',
+        provider: data.pricing_provider || '',
+        model: data.pricing_model || '',
+      });
       setNewModel(prev => ({ ...prev, ctxLen: String(data.context_length || ''), maxOut: String(data.max_output_tokens || ''), effort: Array.isArray(data.reasoning_effort) ? data.reasoning_effort.join(',') : (data.reasoning_effort || ''), reasoning: !!data.reasoning, toolCall: !!data.tool_calling, struct: !!data.structured_outputs, vision: !!data.vision, infoStatus: 'Fetched info for ' + (data.name || modelId) }));
-    } catch (e) { setNewModel(prev => ({ ...prev, infoStatus: 'Fetch failed: ' + (e as Error).message })); }
+    } catch (e) { if (reqId !== modelInfoReq.current) return; setModelPricing(null); setNewModel(prev => ({ ...prev, infoStatus: 'Fetch failed: ' + (e as Error).message })); }
   };
 
   const addKnownModel = () => {
@@ -207,6 +233,8 @@ export default function ModelsPanel() {
     saveRemap(updated);
     setNewModel({ id: '', provider: '', api: 'chat_completions', ctxLen: '', maxOut: '', effort: '', reasoning: false, toolCall: false, struct: false, vision: false, preservation: '', infoStatus: '' });
     setSearchQuery('');
+    modelInfoReq.current++;
+    setModelPricing(null);
   };
 
   const addAlias = () => {
@@ -276,7 +304,7 @@ export default function ModelsPanel() {
                     </div>
                   )}
                   </div>
-                  <Select value={newModel.provider} onValueChange={(val) => setNewModel(prev => ({ ...prev, provider: val, api: (config.oauth_accounts || []).some((a: { id: string }) => a.id === val) ? 'responses' : 'chat_completions' }))}>
+                  <Select value={newModel.provider} onValueChange={(val) => { modelInfoReq.current++; setModelPricing(null); setNewModel(prev => ({ ...prev, provider: val, api: (config.oauth_accounts || []).some((a: { id: string }) => a.id === val) ? 'responses' : 'chat_completions' })); }}>
                     <SelectTrigger className="min-w-[140px]"><SelectValue placeholder="Provider" /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="ollama_cloud">Ollama Cloud</SelectItem>
@@ -294,6 +322,40 @@ export default function ModelsPanel() {
                   </Select>
                   <Button variant="outline" onClick={() => fetchModelInfo()} title={'Fetch info from ' + getModelInfoSourceLabel(newModel.provider)}>Fetch</Button>
                 </div>
+                {modelPricing && (
+                  <div className="mt-3 rounded-lg border border-border bg-muted/30 px-3 py-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-foreground">Pricing</span>
+                      <span className="text-[11px] text-muted-foreground">USD per 1M tokens</span>
+                    </div>
+                    {modelPricing.pricing ? (
+                      <>
+                        <div className="flex flex-wrap gap-x-6 gap-y-1.5 mt-1.5 text-xs">
+                          <div><div className="text-muted-foreground">Input</div><div className="font-semibold tabular-nums">{formatRate(modelPricing.pricing.input)}</div></div>
+                          <div><div className="text-muted-foreground">Output</div><div className="font-semibold tabular-nums">{formatRate(modelPricing.pricing.output)}</div></div>
+                          <div><div className="text-muted-foreground">Cache read</div><div className="font-semibold tabular-nums text-green-600 dark:text-green-400">{formatRate(modelPricing.pricing.cache_read)}</div></div>
+                          {modelPricing.pricing.cache_write != null && (
+                            <div><div className="text-muted-foreground">Cache write</div><div className="font-semibold tabular-nums">{formatRate(modelPricing.pricing.cache_write)}</div></div>
+                          )}
+                        </div>
+                        {(modelPricing.free || modelPricing.match === 'global' || modelPricing.match === 'local' || modelPricing.pricing.tiered) && (
+                          <div className="text-[11px] text-muted-foreground mt-1.5">
+                            {[
+                              modelPricing.free
+                                ? (modelPricing.provider ? `Free model · estimated at ${modelPricing.provider}/${modelPricing.model}` : 'Free model ($0)')
+                                : modelPricing.match === 'global' && modelPricing.provider ? `Estimated using ${modelPricing.provider}/${modelPricing.model}`
+                                : modelPricing.match === 'local' ? 'Local/self-hosted provider ($0)'
+                                : '',
+                              modelPricing.pricing.tiered ? 'Context-size tiers apply' : '',
+                            ].filter(Boolean).join(' · ')}
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div className="text-[11px] text-muted-foreground mt-1">No pricing published on models.dev for this model.</div>
+                    )}
+                  </div>
+                )}
                 <div className="grid grid-cols-2 gap-2 mt-2">
                   <div><Label className="text-xs text-muted-foreground mb-0.5">Context Length</Label><Input type="number" placeholder="e.g. 128000" value={newModel.ctxLen} onChange={e => setNewModel(prev => ({ ...prev, ctxLen: e.target.value }))} /></div>
                   <div><Label className="text-xs text-muted-foreground mb-0.5">Max Output Tokens</Label><Input type="number" placeholder="e.g. 16384" value={newModel.maxOut} onChange={e => setNewModel(prev => ({ ...prev, maxOut: e.target.value }))} /></div>

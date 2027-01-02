@@ -223,6 +223,7 @@ export default function CostPanel() {
   const [data, setData] = useState<CostReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshingPricing, setRefreshingPricing] = useState(false);
+  const [showPricingNotes, setShowPricingNotes] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [filterOpts, setFilterOpts] = useState<FilterOpts>({ providers: [], models: [], clients: [] });
   const [timeRange, setTimeRange] = useState('7');
@@ -561,18 +562,36 @@ export default function CostPanel() {
             )}
           </div>
 
-          {/* Pricing notes */}
-          <div className="rounded-xl border border-border bg-card p-6 col-span-1 lg:col-span-2 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="text-xs text-muted-foreground leading-relaxed max-w-2xl">
-              <div className="text-sm font-semibold text-foreground mb-1">Pricing Source &amp; Notes</div>
-              <p className="m-0">
-                Rates come from <a href="https://models.dev" target="_blank" rel="noreferrer" className="text-purple-500 hover:underline">models.dev</a> (USD per 1M tokens) and are applied to stored token usage. Cached input tokens use each model&apos;s cache-read rate when published (otherwise the regular input rate). Models marked free (<code>:free</code> / <code>-free</code> or a $0 catalog listing) are tracked as free requests but estimated at the provider&apos;s paid sibling or the most popular paid rate for the same model across providers, falling back to $0 only when no paid reference exists. Historical costs use current rates and may differ from actual invoices. Codex OAuth usage is shown at equivalent OpenAI API rates; subscription fees are not included. Local providers cost $0.
-              </p>
-              {data?.pricing_fetched_at ? <div className="mt-1.5">Pricing snapshot fetched {new Date(data.pricing_fetched_at * 1000).toLocaleString()}</div> : null}
+          {/* Pricing source (compact footer; notes expand on demand) */}
+          <div className="rounded-xl border border-border bg-card px-4 py-2.5 col-span-1 lg:col-span-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground min-w-0">
+                <span className="font-semibold text-foreground">Pricing</span>
+                <span>from <a href="https://models.dev" target="_blank" rel="noreferrer" className="text-purple-500 hover:underline">models.dev</a> · USD / 1M tokens</span>
+                {data?.pricing_fetched_at ? (
+                  <>
+                    <span className="text-border hidden sm:inline">•</span>
+                    <span>Updated {new Date(data.pricing_fetched_at * 1000).toLocaleString()}</span>
+                  </>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setShowPricingNotes((v) => !v)}
+                  className="text-purple-500 hover:underline cursor-pointer"
+                  aria-expanded={showPricingNotes}
+                >
+                  {showPricingNotes ? 'Hide notes' : 'Notes'}
+                </button>
+              </div>
+              <Button variant="outline" size="sm" onClick={refreshPricingData} disabled={refreshingPricing} className="shrink-0">
+                {refreshingPricing ? 'Refreshing…' : 'Refresh Pricing'}
+              </Button>
             </div>
-            <Button variant="outline" onClick={refreshPricingData} disabled={refreshingPricing} className="shrink-0">
-              {refreshingPricing ? 'Refreshing…' : 'Refresh Pricing'}
-            </Button>
+            {showPricingNotes && (
+              <div className="mt-2 pt-2 border-t border-border text-[11px] text-muted-foreground leading-relaxed max-w-3xl">
+                Rates are applied to stored token usage. Cached input tokens use each model&apos;s cache-read rate when published (otherwise the regular input rate). Models marked free (<code>:free</code> / <code>-free</code> or a $0 catalog listing) stay flagged free but are estimated at the provider&apos;s paid sibling or the most popular paid rate for the same model across providers, falling back to $0 when no paid reference exists. Historical costs use current rates and may differ from invoices. Codex OAuth usage is shown at equivalent OpenAI API rates; subscription fees are not included. Local providers cost $0.
+              </div>
+            )}
           </div>
         </div>
       )}

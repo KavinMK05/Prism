@@ -857,6 +857,43 @@ type costReport struct {
 	ByClient         []clientCostEntry `json:"by_client"`
 }
 
+// enrichResultPricing fills a model-info result with the same pricing the Cost
+// tab would apply to requests for this provider/model (scoped provider rates,
+// free-model paid reference, or cross-provider fallback). Results that already
+// carry catalog pricing from the matched models.dev entry keep it if this lookup
+// cannot find anything.
+func enrichResultPricing(result *modelsDevResult, modelID, prismProvider string) {
+	if result == nil {
+		return
+	}
+	idx, err := getModelsDevPricingIndex(false)
+	if err != nil {
+		return
+	}
+	cfg := config.Current()
+	if cfg == nil {
+		cfg = config.Load()
+	}
+	if isLocalPricingProvider(prismProvider, cfg) {
+		result.Pricing = pricingRatesInfoFromModel(zeroModelPricing)
+		result.Free = false
+		result.PricingMatch = "local"
+		result.PricingProvider = ""
+		result.PricingModel = ""
+		return
+	}
+	keys := resolvePricingProviderKeys(prismProvider, cfg, idx)
+	match := idx.lookupModelPricing(modelID, keys)
+	if match == nil || match.Pricing == nil {
+		return
+	}
+	result.Pricing = pricingRatesInfoFromModel(match.Pricing)
+	result.Free = match.Free
+	result.PricingMatch = match.MatchKind
+	result.PricingProvider = match.SourceProvider
+	result.PricingModel = match.SourceModel
+}
+
 // requestCosts computes USD costs for one request. Cached input tokens are a
 // subset of input tokens (see stats.RecordRequest), so only non-cached input is
 // billed at the full input rate.

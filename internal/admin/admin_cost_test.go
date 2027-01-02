@@ -3,6 +3,7 @@ package admin
 import (
 	"encoding/json"
 	"math"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -306,6 +307,71 @@ func TestGlobalFallbackForRetiredProviderModels(t *testing.T) {
 	}
 	if got := idx.lookupModelPricing("stealth/ox-alpha", nil); got != nil {
 		t.Fatalf("unknown model unexpectedly matched: %+v", got)
+	}
+}
+
+func TestModelInfoIncludesPricing(t *testing.T) {
+	var prov modelsDevProviderInfo
+	fixture := `{
+		"id": "ollama-cloud", "name": "Ollama Cloud",
+		"models": {
+			"deepseek-v4.1-flash": {
+				"id": "deepseek-v4.1-flash", "name": "DeepSeek V4.1 Flash",
+				"cost": {"input": 0.15, "output": 0.6, "cache_read": 0.003}
+			},
+			"gpt-5.6-luna": {
+				"id": "gpt-5.6-luna", "name": "GPT-5.6 Luna",
+				"cost": {
+					"input": 0.2, "output": 1.2, "cache_read": 0.02, "cache_write": 0.25,
+					"tiers": [{"input": 0.4, "output": 1.8, "cache_read": 0.04, "tier": {"type": "context", "size": 272000}}]
+				}
+			},
+			"mimo-v2.5-free": {
+				"id": "mimo-v2.5-free", "name": "MiMo V2.5 Free",
+				"cost": {"input": 0, "output": 0, "cache_read": 0}
+			}
+		}
+	}`
+	if err := json.Unmarshal([]byte(fixture), &prov); err != nil {
+		t.Fatalf("unmarshal fixture: %v", err)
+	}
+
+	res := modelsDevResultFromModel(prov.Models["deepseek-v4.1-flash"], "ollama-cloud", "deepseek-v4.1-flash")
+	if res.Pricing == nil || res.Pricing.Input != 0.15 || res.Pricing.Output != 0.6 || res.Pricing.CacheRead != 0.003 {
+		t.Fatalf("pricing = %+v, want 0.15/0.6/0.003", res.Pricing)
+	}
+	if res.Free || res.PricingMatch != "provider" || res.PricingProvider != "ollama-cloud" || res.PricingModel != "deepseek-v4.1-flash" {
+		t.Fatalf("pricing metadata = free:%v match:%q provider:%q model:%q", res.Free, res.PricingMatch, res.PricingProvider, res.PricingModel)
+	}
+
+	tiered := modelsDevResultFromModel(prov.Models["gpt-5.6-luna"], "ollama-cloud", "gpt-5.6-luna")
+	if tiered.Pricing == nil || !tiered.Pricing.Tiered || tiered.Pricing.CacheWrite == nil || *tiered.Pricing.CacheWrite != 0.25 {
+		t.Fatalf("tiered pricing = %+v, want tiered with cache_write 0.25", tiered.Pricing)
+	}
+
+	free := modelsDevResultFromModel(prov.Models["mimo-v2.5-free"], "ollama-cloud", "mimo-v2.5-free")
+	if !free.Free || free.Pricing == nil || free.Pricing.Input != 0 {
+		t.Fatalf("free pricing = %+v (free=%v), want flagged free with catalog rates", free.Pricing, free.Free)
+	}
+
+	// Ollama /api/show merge keeps the models.dev pricing fields.
+	merged := mergeOllamaShowResult("gpt-5.6-luna", &ollamaShowInfo{}, tiered)
+	if merged.Pricing != tiered.Pricing || !merged.Pricing.Tiered {
+		t.Fatalf("mergeOllamaShowResult dropped pricing: %+v", merged.Pricing)
+	}
+
+	rec := httptest.NewRecorder()
+	WriteModelsDevResult(rec, res)
+	var out map[string]interface{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	pricing, ok := out["pricing"].(map[string]interface{})
+	if !ok || pricing["input"] != 0.15 || pricing["output"] != 0.6 || pricing["cache_read"] != 0.003 {
+		t.Fatalf("response pricing = %#v, want input/output/cache_read", out["pricing"])
+	}
+	if out["pricing_provider"] != "ollama-cloud" || out["pricing_model"] != "deepseek-v4.1-flash" {
+		t.Fatalf("response pricing metadata = %#v", out)
 	}
 }
 
