@@ -509,6 +509,60 @@ func GetDistinctProviders() ([]string, error) {
 	return result, rows.Err()
 }
 
+// UsageRecord is one persisted request's raw token usage, used to compute cost
+// from models.dev rates (including context-size tiers and cache-read pricing).
+type UsageRecord struct {
+	Timestamp         int64
+	Model             string
+	Provider          string
+	Client            string
+	InputTokens       int64
+	OutputTokens      int64
+	CachedInputTokens int64
+}
+
+// GetUsageRecords returns raw request rows in [from, to], optionally filtered
+// by provider, model and client using the same semantics as the stats queries.
+func GetUsageRecords(from, to int64, provider, model, client string) ([]UsageRecord, error) {
+	if db == nil {
+		return nil, nil
+	}
+	q := `SELECT timestamp, model, provider, COALESCE(NULLIF(client, ''), 'Unknown'),
+	             input_tokens, output_tokens, cached_input_tokens
+	      FROM requests
+	      WHERE timestamp >= ? AND timestamp <= ?`
+	args := []interface{}{from, to}
+	if provider != "" {
+		q += " AND provider = ?"
+		args = append(args, provider)
+	}
+	if model != "" {
+		q += " AND model = ?"
+		args = append(args, model)
+	}
+	if client != "" {
+		q += " AND COALESCE(NULLIF(client, ''), 'Unknown') = ?"
+		args = append(args, client)
+	}
+	q += " ORDER BY timestamp"
+
+	rows, err := db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var result []UsageRecord
+	for rows.Next() {
+		var r UsageRecord
+		if err := rows.Scan(&r.Timestamp, &r.Model, &r.Provider, &r.Client, &r.InputTokens, &r.OutputTokens, &r.CachedInputTokens); err != nil {
+			return nil, err
+		}
+		result = append(result, r)
+	}
+	return result, rows.Err()
+}
+
 type ClientHistory struct {
 	Client      string `json:"client"`
 	Requests    int    `json:"requests"`

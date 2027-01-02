@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -57,16 +59,21 @@ func modelsDevMatchProviders(prismProviderID string, allProviderKeys []string) [
 
 // modelsDevResult holds a parsed models.dev model entry.
 type modelsDevResult struct {
-	ID               string   `json:"id"`
-	Name             string   `json:"name"`
-	ContextLength    int      `json:"context_length"`
-	MaxOutputTokens  int      `json:"max_output_tokens"`
-	Reasoning        bool     `json:"reasoning"`
-	ToolCall         bool     `json:"tool_calling"`
-	StructuredOutput bool     `json:"structured_output"`
-	Vision           bool     `json:"vision"`
-	ReasoningEffort  []string `json:"reasoning_effort,omitempty"`
-	ProviderID       string   `json:"provider_id"`
+	ID               string            `json:"id"`
+	Name             string            `json:"name"`
+	ContextLength    int               `json:"context_length"`
+	MaxOutputTokens  int               `json:"max_output_tokens"`
+	Reasoning        bool              `json:"reasoning"`
+	ToolCall         bool              `json:"tool_calling"`
+	StructuredOutput bool              `json:"structured_output"`
+	Vision           bool              `json:"vision"`
+	ReasoningEffort  []string          `json:"reasoning_effort,omitempty"`
+	ProviderID       string            `json:"provider_id"`
+	Pricing          *pricingRatesInfo `json:"pricing,omitempty"`
+	Free             bool              `json:"free,omitempty"`
+	PricingMatch     string            `json:"pricing_match,omitempty"`
+	PricingProvider  string            `json:"pricing_provider,omitempty"`
+	PricingModel     string            `json:"pricing_model,omitempty"`
 }
 
 // modelsDevModelInfo is one model entry inside a models.dev provider.
@@ -77,9 +84,10 @@ type modelsDevModelInfo struct {
 		Context int `json:"context"`
 		Output  int `json:"output"`
 	} `json:"limit"`
-	Reasoning        bool `json:"reasoning"`
-	ToolCall         bool `json:"tool_call"`
-	StructuredOutput bool `json:"structured_output"`
+	Reasoning        bool           `json:"reasoning"`
+	ToolCall         bool           `json:"tool_call"`
+	StructuredOutput bool           `json:"structured_output"`
+	Cost             *modelsDevCost `json:"cost"`
 	Modalities       *struct {
 		Input  []string `json:"input"`
 		Output []string `json:"output"`
@@ -116,6 +124,17 @@ func modelsDevResultFromModel(m modelsDevModelInfo, providerID, searchID string)
 		StructuredOutput: m.StructuredOutput,
 		Vision:           vision,
 	}
+	if costPricing := pricingFromDev(m.Cost); costPricing != nil {
+		result.Pricing = pricingRatesInfoFromModel(costPricing)
+		result.Free = isFreeModelID(m.ID) || isZeroPricing(costPricing)
+		if !result.Free {
+			result.PricingMatch = "provider"
+			result.PricingProvider = providerID
+			result.PricingModel = m.ID
+		}
+	} else if isFreeModelID(m.ID) {
+		result.Free = true
+	}
 	if m.Reasoning {
 		efforts := []string{"low", "medium", "high"}
 		if strings.Contains(searchID, "deepseek-v4") {
@@ -131,9 +150,46 @@ func modelsDevResultFromModel(m modelsDevModelInfo, providerID, searchID string)
 // hanging the admin UI's "Fetch" indefinitely.
 var modelsDevClient = &http.Client{Timeout: 30 * time.Second}
 
-// fetchModelsDevAPI downloads and parses the models.dev provider index into a
-// raw map of provider-key -> provider JSON.
+// modelsDevCacheTTL bounds how long the downloaded models.dev index is reused.
+// The index is ~7 MB and pricing changes rarely, so repeated model lookups and
+// cost-tab refreshes share one download instead of re-fetching on every call.
+const modelsDevCacheTTL = time.Hour
+
+var (
+	modelsDevCacheMu      sync.Mutex
+	modelsDevRawCache     map[string]json.RawMessage
+	modelsDevRawFetchedAt time.Time
+)
+
+// fetchModelsDevAPI downloads (or reuses a recent cached copy of) the models.dev
+// provider index.
 func fetchModelsDevAPI() (map[string]json.RawMessage, error) {
+	raw, _, err := getModelsDevAPI(false)
+	return raw, err
+}
+
+// getModelsDevAPI returns the models.dev index, its fetch time and any error.
+// force bypasses the TTL; a failed download falls back to the last good copy.
+func getModelsDevAPI(force bool) (map[string]json.RawMessage, time.Time, error) {
+	modelsDevCacheMu.Lock()
+	defer modelsDevCacheMu.Unlock()
+	if !force && modelsDevRawCache != nil && time.Since(modelsDevRawFetchedAt) < modelsDevCacheTTL {
+		return modelsDevRawCache, modelsDevRawFetchedAt, nil
+	}
+	raw, err := downloadModelsDevAPI()
+	if err != nil {
+		if modelsDevRawCache != nil {
+			log.Printf("[models.dev] refresh failed, using cached index from %s: %v", modelsDevRawFetchedAt.Format(time.RFC3339), err)
+			return modelsDevRawCache, modelsDevRawFetchedAt, nil
+		}
+		return nil, time.Time{}, err
+	}
+	modelsDevRawCache = raw
+	modelsDevRawFetchedAt = time.Now()
+	return modelsDevRawCache, modelsDevRawFetchedAt, nil
+}
+
+func downloadModelsDevAPI() (map[string]json.RawMessage, error) {
 	resp, err := modelsDevClient.Get("https://models.dev/api.json")
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch models.dev: %w", err)
@@ -163,7 +219,11 @@ func FetchModelsDevModel(modelID, prismProvider string) (*modelsDevResult, error
 	if err != nil {
 		return nil, err
 	}
-	return matchModelsDevModel(raw, modelID, prismProvider), nil
+	result := matchModelsDevModel(raw, modelID, prismProvider)
+	if result != nil {
+		enrichResultPricing(result, modelID, prismProvider)
+	}
+	return result, nil
 }
 
 // matchModelsDevModel is the pure, I/O-free matcher over a parsed models.dev
@@ -347,6 +407,11 @@ func WriteModelsDevResult(w http.ResponseWriter, result *modelsDevResult) {
 		"structured_outputs": result.StructuredOutput,
 		"vision":             result.Vision,
 		"reasoning_effort":   result.ReasoningEffort,
+		"pricing":            result.Pricing,
+		"free":               result.Free,
+		"pricing_match":      result.PricingMatch,
+		"pricing_provider":   result.PricingProvider,
+		"pricing_model":      result.PricingModel,
 	})
 }
 

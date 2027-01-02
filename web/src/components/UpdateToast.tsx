@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { DownloadIcon, type UpdateStatus } from '../lib/useUpdateStatus.tsx';
+import { packageUpdateCommand } from '../lib/packageUpdate';
 
 interface UpdateToastProps {
   status: UpdateStatus | null;
@@ -14,7 +15,8 @@ export default function UpdateToast({ status, install }: UpdateToastProps) {
 
   if (!status || dismissed) return null;
 
-  const { state, version, current, install_kind } = status;
+  const { state, version, current, install_kind, package_manager } = status;
+  const packageManaged = install_kind === 'package';
   const installTitle =
     install_kind === 'msi'
       ? `Install v${version.replace(/^v/, '')} with Windows Installer`
@@ -47,12 +49,24 @@ export default function UpdateToast({ status, install }: UpdateToastProps) {
         </span>
         <div className="min-w-0 text-sm">
           <span className="font-semibold tracking-tight">Update available</span>
-          <span className="text-muted-foreground"> &mdash; v{version.replace(/^v/, '')} is ready to install</span>
+          <span className="text-muted-foreground">
+            {' '}
+            &mdash; v{version.replace(/^v/, '')} {packageManaged ? 'is available, update with' : 'is ready to install'}
+          </span>
         </div>
-        <Button size="sm" disabled={starting} onClick={startInstall} title={installTitle}>
-          <DownloadIcon />
-          Update
-        </Button>
+        {packageManaged ? (
+          <code
+            className="rounded-md border border-border bg-muted px-2 py-1 text-xs font-medium whitespace-nowrap"
+            title={`Prism is installed by ${package_manager ?? 'a package manager'}; updating inside the app would desync its package database.`}
+          >
+            {packageUpdateCommand(package_manager)}
+          </code>
+        ) : (
+          <Button size="sm" disabled={starting} onClick={startInstall} title={installTitle}>
+            <DownloadIcon />
+            Update
+          </Button>
+        )}
         <button
           className="w-7 h-7 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent flex items-center justify-center transition-colors"
           onClick={() => setDismissed(true)}

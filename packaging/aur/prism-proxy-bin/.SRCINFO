@@ -1,0 +1,18 @@
+pkgbase = prism-proxy-bin
+	pkgdesc = Local AI proxy and desktop control plane for coding agents such as Claude Code and Codex
+	pkgver = 0.4.0
+	pkgrel = 1
+	url = https://github.com/KavinMK05/Prism
+	arch = x86_64
+	license = MIT
+	conflicts = prism
+	conflicts = prism-bin
+	optdepends = zenity: text-input dialogs from the tray menu
+	source = Prism-0.4.0-Linux.tar.gz::https://github.com/KavinMK05/Prism/releases/download/v0.4.0/Prism-0.4.0-Linux.tar.gz
+	source = prism.desktop::https://raw.githubusercontent.com/KavinMK05/Prism/v0.4.0/packaging/linux/prism.desktop
+	source = prism.png::https://raw.githubusercontent.com/KavinMK05/Prism/v0.4.0/icon.png
+	sha256sums = abe3848979bc448f658bfe2fc5236c18f0220be5c6aa22472263941d8eaa5500
+	sha256sums = 447c8e3da2d490b885aaaf193f4ab7912e903f59d2c62add459cafeb0410263d
+	sha256sums = 6aa8379080177f0c2f72b28dfa9870a67c578a0c59fd6a9cccab80e42008456e
+
+pkgname = prism-proxy-bin

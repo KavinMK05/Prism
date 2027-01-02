@@ -1,0 +1,46 @@
+# Maintainer: Kavin Mohan <kavin.mohan.2005@gmail.com>
+#
+# Prebuilt package: the payload is the release tarball's prism binary, built
+# with CGO_ENABLED=0 in CI, so it needs no shared libraries beyond the kernel.
+#
+# The name is not "prism-bin": that AUR package is muesli's RTMP recaster.
+# Both install /usr/bin/prism, so this package conflicts with it.
+#
+# Bump pkgver, pkgrel and all three sha256sums for every release, then refresh
+# .SRCINFO on Arch: makepkg --printsrcinfo > .SRCINFO
+pkgname=prism-proxy-bin
+pkgver=0.4.0
+pkgrel=1
+pkgdesc="Local AI proxy and desktop control plane for coding agents such as Claude Code and Codex"
+arch=('x86_64')
+url="https://github.com/KavinMK05/Prism"
+license=('MIT')
+# muesli's prism/prism-bin (RTMP recaster) also installs /usr/bin/prism, so the
+# two cannot coexist. No provides=: this is unrelated software.
+conflicts=('prism' 'prism-bin')
+optdepends=('zenity: text-input dialogs from the tray menu')
+source=(
+  "Prism-$pkgver-Linux.tar.gz::https://github.com/KavinMK05/Prism/releases/download/v$pkgver/Prism-$pkgver-Linux.tar.gz"
+  "prism.desktop::https://raw.githubusercontent.com/KavinMK05/Prism/v$pkgver/packaging/linux/prism.desktop"
+  "prism.png::https://raw.githubusercontent.com/KavinMK05/Prism/v$pkgver/icon.png"
+)
+sha256sums=(
+  'abe3848979bc448f658bfe2fc5236c18f0220be5c6aa22472263941d8eaa5500'
+  '447c8e3da2d490b885aaaf193f4ab7912e903f59d2c62add459cafeb0410263d'
+  '6aa8379080177f0c2f72b28dfa9870a67c578a0c59fd6a9cccab80e42008456e'
+)
+
+package() {
+  install -Dm755 "$srcdir/prism" "$pkgdir/usr/bin/prism"
+  install -Dm644 "$srcdir/prism.desktop" "$pkgdir/usr/share/applications/prism.desktop"
+  install -Dm644 "$srcdir/prism.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/prism.png"
+
+  # Contract with internal/platform/package_marker.go: the running binary reads
+  # this marker and, only when bindir matches its own directory, disables the
+  # in-app updater and points the user at the package manager instead. Renaming
+  # the path or either key turns package installs back into self-updating ones,
+  # which would overwrite files pacman owns.
+  install -d "$pkgdir/usr/share/prism"
+  printf 'manager=pacman\nbindir=/usr/bin\n' > "$pkgdir/usr/share/prism/package-managed"
+  chmod 644 "$pkgdir/usr/share/prism/package-managed"
+}

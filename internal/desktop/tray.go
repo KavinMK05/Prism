@@ -368,8 +368,17 @@ func doUpdateCheck() {
 
 	updateState = UpdateAvailable
 	updateInfo = info
-	updateAvailItem.SetTitle("Update Available: " + info.Version)
-	updateAvailItem.SetTooltip("Click to download and install version " + info.Version)
+	if manager := PackageManager(); manager != "" {
+		// A package manager owns this copy, so there is nothing to click: show
+		// the command instead of an install action (see installUpdate).
+		updateAvailItem.SetTitle("Update " + info.Version + " available — " + PackageUpdateCommand(manager))
+		updateAvailItem.SetTooltip("Prism is installed by " + manager + ". Update it outside the app so its package database stays consistent.")
+		updateAvailItem.Disable()
+	} else {
+		updateAvailItem.SetTitle("Update Available: " + info.Version)
+		updateAvailItem.SetTooltip("Click to download and install version " + info.Version)
+		updateAvailItem.Enable()
+	}
 	updateAvailItem.Show()
 	checkUpdateItem.SetTitle("Check for Updates")
 	checkUpdateItem.Enable()
@@ -391,6 +400,15 @@ func manualUpdateCheck() {
 }
 
 func installUpdate() {
+	// Last line of defence: the tray item for a package-owned install is
+	// disabled and TriggerAppUpdate refuses, but the admin API reaches this
+	// function too. Unpacking a release over /usr/bin/prism behind pacman would
+	// desync its file database, so refuse regardless of how we got here.
+	if manager := PackageManager(); manager != "" {
+		log.Printf("[Update] Refusing in-app install: Prism is managed by %s (use %s)", manager, PackageUpdateCommand(manager))
+		return
+	}
+
 	updateMu.Lock()
 	if updateInfo == nil {
 		updateMu.Unlock()

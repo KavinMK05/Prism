@@ -8,10 +8,14 @@ type UpdateStatusInfo struct {
 	Version string `json:"version"` // latest version when state is available
 	Current string `json:"current"`
 	Error   string `json:"error,omitempty"`
-	// InstallKind is "msi" when updates are applied by Windows Installer
-	// instead of the portable self-replace flow, and empty otherwise. The
-	// admin UI uses it to tell the user what clicking Update will do.
+	// InstallKind is "msi" when updates are applied by Windows Installer, and
+	// "package" when a Linux package manager owns the executable (updates happen
+	// outside the app in that case), and empty otherwise. The admin UI uses it
+	// to tell the user what clicking Update will do.
 	InstallKind string `json:"install_kind,omitempty"`
+	// PackageManager names the owner when InstallKind is "package" (pacman,
+	// apt, dnf), so the UI can show the exact update command.
+	PackageManager string `json:"package_manager,omitempty"`
 }
 
 var updateSubscribers = make(map[chan UpdateStatusInfo]struct{})
@@ -57,7 +61,10 @@ func GetUpdateStatus() UpdateStatusInfo {
 	defer updateMu.Unlock()
 
 	info := UpdateStatusInfo{State: "idle", Current: version}
-	if InstalledViaMSI() {
+	if manager := PackageManager(); manager != "" {
+		info.InstallKind = "package"
+		info.PackageManager = manager
+	} else if InstalledViaMSI() {
 		info.InstallKind = "msi"
 	}
 	switch updateState {
@@ -83,8 +90,12 @@ func GetUpdateStatus() UpdateStatusInfo {
 }
 
 // TriggerAppUpdate kicks off the download-and-install flow (same as clicking
-// the tray item). Returns false when an update is not available.
+// the tray item). Returns false when an update is not available, or when a
+// system package manager owns this copy and the update belongs to it.
 func TriggerAppUpdate() bool {
+	if InstalledViaPackage() {
+		return false
+	}
 	updateMu.Lock()
 	if updateState != UpdateAvailable || updateInfo == nil {
 		updateMu.Unlock()

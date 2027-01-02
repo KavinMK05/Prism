@@ -48,21 +48,20 @@ func handleStats(w http.ResponseWriter, r *http.Request) {
 	io.Copy(w, resp.Body)
 }
 
-func handleStatsHistory(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", 405)
-		return
-	}
+type statsRange struct {
+	FromUnix int64
+	ToUnix   int64
+	Provider string
+	Model    string
+	Client   string
+}
 
-	now := time.Now()
+// parseStatsRange parses the from/to/provider/model/client query filters shared
+// by the stats and cost endpoints. Date-only "to" values are inclusive end-of-day.
+func parseStatsRange(r *http.Request, now time.Time) statsRange {
 	fromStr := r.URL.Query().Get("from")
 	toStr := r.URL.Query().Get("to")
-	provider := r.URL.Query().Get("provider")
-	model := r.URL.Query().Get("model")
-	client := r.URL.Query().Get("client")
 
-	// Parse from/to as either full datetime or date-only. When date-only,
-	// "to" is inclusive end-of-day (+24h). When datetime, "to" is exact.
 	const dateLayout = "2006-01-02"
 	const dtLayout = "2006-01-02T15:04"
 	var fromTime, toTime time.Time
@@ -93,6 +92,25 @@ func handleStatsHistory(w http.ResponseWriter, r *http.Request) {
 	if !toIsDatetime {
 		toUnix = toTime.Add(24 * time.Hour).Unix()
 	}
+	return statsRange{
+		FromUnix: fromUnix,
+		ToUnix:   toUnix,
+		Provider: r.URL.Query().Get("provider"),
+		Model:    r.URL.Query().Get("model"),
+		Client:   r.URL.Query().Get("client"),
+	}
+}
+
+func handleStatsHistory(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+
+	now := time.Now()
+	rng := parseStatsRange(r, now)
+	fromUnix, toUnix := rng.FromUnix, rng.ToUnix
+	provider, model, client := rng.Provider, rng.Model, rng.Client
 
 	daily, _ := db.GetDailyTokens(fromUnix, toUnix, provider, model, client)
 	monthly, _ := db.GetMonthlyTokens(fromUnix, toUnix, provider, model, client)
