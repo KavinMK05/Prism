@@ -28,6 +28,8 @@ type CostTotals = {
   cache_savings: number;
   priced_requests: number;
   unpriced_requests: number;
+  free_requests: number;
+  free_cost: number;
 };
 
 type CostSeriesPoint = {
@@ -45,6 +47,7 @@ type ModelCostRow = CostTotals & {
   model: string;
   provider: string;
   priced: boolean;
+  free: boolean;
   pricing_match?: string;
   pricing_provider?: string;
   pricing_model?: string;
@@ -203,8 +206,12 @@ const CostFilterBar = memo(function CostFilterBar({
 
 function modelPricingLabel(m: ModelCostRow): string {
   if (!m.priced) return 'No models.dev pricing found';
+  if (m.free) {
+    if (m.pricing_provider) return `Free model · estimated at ${m.pricing_provider}/${m.pricing_model}`;
+    return 'Free model (no paid reference found, $0)';
+  }
   switch (m.pricing_match) {
-    case 'free': return 'Free tier model ($0)';
+    case 'free': return 'Free tier model';
     case 'local': return 'Local/self-hosted provider ($0)';
     case 'global': return `Estimated using ${m.pricing_provider}/${m.pricing_model}`;
     default: return `Priced as ${m.pricing_provider}/${m.pricing_model}`;
@@ -422,6 +429,12 @@ export default function CostPanel() {
             </div>
           )}
 
+          {(total?.free_requests || 0) > 0 && (
+            <div className="col-span-1 lg:col-span-2 rounded-lg border border-sky-500/30 bg-sky-500/10 px-4 py-2.5 text-xs text-sky-700 dark:text-sky-300">
+              {formatNumber(total?.free_requests || 0)} free-model request{(total?.free_requests || 0) === 1 ? '' : 's'} flagged free. They are included in the estimate above at the most popular paid rate for the same model (est. {formatUSD(total?.free_cost || 0)}) and marked Free in the table below.
+            </div>
+          )}
+
           {/* Cost over time */}
           {isHourly ? (
             <div className="rounded-xl border border-border bg-card p-6 col-span-1 lg:col-span-2">
@@ -488,7 +501,10 @@ export default function CostPanel() {
                   {byModel.map((m, i) => (
                     <tr key={`${m.provider}/${m.model}/${i}`} className="border-b border-border last:border-b-0">
                       <td className="py-3 pr-3 align-top">
-                        <div className="font-medium text-foreground break-all">{m.model}</div>
+                        <div className="font-medium text-foreground break-all">
+                          {m.model}
+                          {m.free && <span className="ml-2 inline-flex items-center rounded-full border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-sky-600 dark:text-sky-400 align-middle">Free</span>}
+                        </div>
                         <div className={`text-[11px] mt-0.5 ${m.priced ? 'text-muted-foreground' : 'text-amber-600 dark:text-amber-400'}`}>
                           {modelPricingLabel(m)}
                         </div>
@@ -550,7 +566,7 @@ export default function CostPanel() {
             <div className="text-xs text-muted-foreground leading-relaxed max-w-2xl">
               <div className="text-sm font-semibold text-foreground mb-1">Pricing Source &amp; Notes</div>
               <p className="m-0">
-                Rates come from <a href="https://models.dev" target="_blank" rel="noreferrer" className="text-purple-500 hover:underline">models.dev</a> (USD per 1M tokens) and are applied to stored token usage. Cached input tokens use each model&apos;s cache-read rate when published (otherwise the regular input rate). Historical costs use current rates and may differ from actual invoices. Codex OAuth usage is shown at equivalent OpenAI API rates; subscription fees are not included. Local providers cost $0.
+                Rates come from <a href="https://models.dev" target="_blank" rel="noreferrer" className="text-purple-500 hover:underline">models.dev</a> (USD per 1M tokens) and are applied to stored token usage. Cached input tokens use each model&apos;s cache-read rate when published (otherwise the regular input rate). Models marked free (<code>:free</code> / <code>-free</code> or a $0 catalog listing) are tracked as free requests but estimated at the provider&apos;s paid sibling or the most popular paid rate for the same model across providers, falling back to $0 only when no paid reference exists. Historical costs use current rates and may differ from actual invoices. Codex OAuth usage is shown at equivalent OpenAI API rates; subscription fees are not included. Local providers cost $0.
               </p>
               {data?.pricing_fetched_at ? <div className="mt-1.5">Pricing snapshot fetched {new Date(data.pricing_fetched_at * 1000).toLocaleString()}</div> : null}
             </div>

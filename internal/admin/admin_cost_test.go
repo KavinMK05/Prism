@@ -42,6 +42,11 @@ func costFixtureIndex(t *testing.T) *modelsDevPricingIndex {
 					"name": "Muse Spark 1.2",
 					"cost": map[string]interface{}{"input": 1.25, "output": 4.25, "cache_read": 0.15},
 				},
+				"never-paid-free": map[string]interface{}{
+					"id":   "never-paid-free",
+					"name": "Never Paid Free",
+					"cost": map[string]interface{}{"input": 0, "output": 0, "cache_read": 0},
+				},
 			},
 		},
 		"opencode": map[string]interface{}{
@@ -52,6 +57,49 @@ func costFixtureIndex(t *testing.T) *modelsDevPricingIndex {
 					"id":   "mimo-v2.5-free",
 					"name": "MiMo V2.5 Free",
 					"cost": map[string]interface{}{"input": 0, "output": 0, "cache_read": 0},
+				},
+			},
+		},
+		"openrouter": map[string]interface{}{
+			"id":   "openrouter",
+			"name": "OpenRouter",
+			"models": map[string]interface{}{
+				"mimo-v2.5": map[string]interface{}{
+					"id":   "mimo-v2.5",
+					"name": "MiMo V2.5",
+					"cost": map[string]interface{}{"input": 0.1, "output": 0.3, "cache_read": 0.01},
+				},
+				"zero-listed": map[string]interface{}{
+					"id":   "zero-listed",
+					"name": "Zero Listed",
+					"cost": map[string]interface{}{"input": 0, "output": 0, "cache_read": 0},
+				},
+			},
+		},
+		"xiaomi": map[string]interface{}{
+			"id":   "xiaomi",
+			"name": "Xiaomi",
+			"models": map[string]interface{}{
+				"mimo-v2.5": map[string]interface{}{
+					"id":   "mimo-v2.5",
+					"name": "MiMo V2.5",
+					"cost": map[string]interface{}{"input": 0.1, "output": 0.3, "cache_read": 0.01},
+				},
+			},
+		},
+		"acme": map[string]interface{}{
+			"id":   "acme",
+			"name": "Acme",
+			"models": map[string]interface{}{
+				"mimo-v2.5": map[string]interface{}{
+					"id":   "mimo-v2.5",
+					"name": "MiMo V2.5",
+					"cost": map[string]interface{}{"input": 0.9, "output": 1.9, "cache_read": 0.1},
+				},
+				"zero-listed": map[string]interface{}{
+					"id":   "zero-listed",
+					"name": "Zero Listed",
+					"cost": map[string]interface{}{"input": 0.5, "output": 1.0, "cache_read": 0.05},
 				},
 			},
 		},
@@ -134,20 +182,24 @@ func TestPricingLookupScopedAndSuffixes(t *testing.T) {
 	}
 }
 
-func TestPricingLookupNeverTurnsFreeModelIntoPaidSibling(t *testing.T) {
+func TestFreeModelsUseReferencePricingWhileFlaggedFree(t *testing.T) {
 	idx := costFixtureIndex(t)
 	keys := resolvePricingProviderKeys("ollama_cloud", &config.Config{}, idx)
 
+	// No free entry in the provider's catalog: priced from the provider's own
+	// paid sibling while remaining flagged free.
 	m := idx.lookupModelPricing("muse-spark-1.2-free", keys)
-	if m == nil || m.MatchKind != "free" {
-		t.Fatalf("free model match = %+v, want kind free", m)
+	if m == nil || m.MatchKind != "free" || !m.Free || m.SourceProvider != "ollama-cloud" || m.SourceModel != "muse-spark-1.2" {
+		t.Fatalf("muse-spark-1.2-free match = %+v, want free match referencing ollama-cloud/muse-spark-1.2", m)
 	}
-	inC, cacheC, outC, _ := requestCosts(1000000, 100000, 500000, m.Pricing)
-	if inC != 0 || cacheC != 0 || outC != 0 {
-		t.Fatalf("free model costs = %v/%v/%v, want all 0", inC, cacheC, outC)
+	// non-cached 0.5M*1.25 + cached 0.5M*0.15 + output 0.1M*4.25 = 0.625 + 0.075 + 0.425
+	inC, cacheC, outC, savings := requestCosts(1000000, 100000, 500000, m.Pricing)
+	if !almostEqual(inC, 0.625) || !almostEqual(cacheC, 0.075) || !almostEqual(outC, 0.425) || !almostEqual(savings, 0.55) {
+		t.Fatalf("free reference costs = %v/%v/%v savings %v, want 0.625/0.075/0.425 savings 0.55", inC, cacheC, outC, savings)
 	}
 
-	// Free suffix models listed in models.dev with an explicit zero price also price at 0.
+	// Catalog free entry with no paid sibling in that provider: use the most
+	// popular paid rate for the underlying model across providers.
 	ocKeys := resolvePricingProviderKeys("custom_opencode_zen_u4bahg", &config.Config{
 		CustomProviders: []*config.ProviderConfig{{
 			ID: "custom_opencode_zen_u4bahg", Name: "Opencode Zen", BaseURL: "https://opencode.ai/zen/v1",
@@ -157,8 +209,32 @@ func TestPricingLookupNeverTurnsFreeModelIntoPaidSibling(t *testing.T) {
 		t.Fatalf("opencode zen keys = %v, want [opencode]", ocKeys)
 	}
 	m = idx.lookupModelPricing("mimo-v2.5-free", ocKeys)
-	if m == nil || m.MatchKind != "provider" || m.SourceProvider != "opencode" {
-		t.Fatalf("mimo-v2.5-free match = %+v, want scoped opencode entry", m)
+	if m == nil || m.MatchKind != "free" || !m.Free || m.SourceProvider != "openrouter" || m.SourceModel != "mimo-v2.5" {
+		t.Fatalf("mimo-v2.5-free match = %+v, want free match referencing most popular openrouter/mimo-v2.5", m)
+	}
+	// Two providers list 0.1/0.3; one lists 0.9/1.9.
+	if m.Pricing.Base.Input != 0.1 || m.Pricing.Base.Output != 0.3 {
+		t.Fatalf("mimo-v2.5-free reference rates = %+v, want 0.1/0.3", m.Pricing.Base)
+	}
+
+	// No paid reference exists anywhere: free stays $0.
+	m = idx.lookupModelPricing("never-paid-free", keys)
+	if m == nil || m.MatchKind != "free" || !m.Free || m.SourceProvider != "" || !isZeroPricing(m.Pricing) {
+		t.Fatalf("never-paid-free match = %+v, want free $0 match", m)
+	}
+	inC, cacheC, outC, _ = requestCosts(1000000, 100000, 500000, m.Pricing)
+	if inC != 0 || cacheC != 0 || outC != 0 {
+		t.Fatalf("never-paid-free costs = %v/%v/%v, want all 0", inC, cacheC, outC)
+	}
+
+	// A $0 catalog listing without a free suffix is also tracked as free and
+	// estimated from the most popular paid listing (only acme lists it).
+	z := idx.lookupModelPricing("zero-listed", []string{"openrouter"})
+	if z == nil || z.MatchKind != "free" || !z.Free || z.SourceProvider != "acme" || z.SourceModel != "zero-listed" {
+		t.Fatalf("zero-listed match = %+v, want free match referencing acme/zero-listed", z)
+	}
+	if z.Pricing.Base.Input != 0.5 || z.Pricing.Base.Output != 1.0 {
+		t.Fatalf("zero-listed reference rates = %+v, want 0.5/1.0", z.Pricing.Base)
 	}
 }
 
@@ -249,11 +325,17 @@ func TestComputeCostReportAggregations(t *testing.T) {
 		t.Fatalf("total request counts = %+v, want 3 total / 2 priced / 1 unpriced", report.Total)
 	}
 	// deepseek cost: 0.2M*0.15 + 0.8M*0.003 + 0.1M*0.6 = 0.03 + 0.0024 + 0.06 = 0.0924
-	if !almostEqual(report.Total.TotalCost, 0.0924) {
-		t.Fatalf("total cost = %v, want 0.0924", report.Total.TotalCost)
+	// muse-spark-1.2-free is flagged free but estimated at ollama-cloud/muse-spark-1.2:
+	// 0.03M*1.25 + 0.02M*0.15 + 0.001M*4.25 = 0.0375 + 0.003 + 0.00425 = 0.04475
+	if !almostEqual(report.Total.TotalCost, 0.13715) {
+		t.Fatalf("total cost = %v, want 0.13715", report.Total.TotalCost)
 	}
-	if !almostEqual(report.Total.CacheSavings, 0.1176) {
-		t.Fatalf("cache savings = %v, want 0.1176", report.Total.CacheSavings)
+	// cache savings: 0.8M*(0.15-0.003)=0.1176 plus 0.02M*(1.25-0.15)=0.022
+	if !almostEqual(report.Total.CacheSavings, 0.1396) {
+		t.Fatalf("cache savings = %v, want 0.1396", report.Total.CacheSavings)
+	}
+	if report.Total.FreeRequests != 1 || !almostEqual(report.Total.FreeCost, 0.04475) {
+		t.Fatalf("free totals = %d / %v, want 1 / 0.04475", report.Total.FreeRequests, report.Total.FreeCost)
 	}
 	if len(report.ByModel) != 3 || report.ByModel[0].Model != "deepseek-v4.1-flash:cloud" {
 		t.Fatalf("by_model order = %+v, want highest cost first", report.ByModel)
@@ -261,6 +343,11 @@ func TestComputeCostReportAggregations(t *testing.T) {
 	for _, m := range report.ByModel {
 		if m.Model == "stealth/ox-alpha" && m.Priced {
 			t.Fatalf("unpriced model marked priced: %+v", m)
+		}
+		if m.Model == "muse-spark-1.2-free" {
+			if !m.Free || !m.Priced || m.PricingMatch != "free" || m.PricingProvider != "ollama-cloud" || !almostEqual(m.FreeCost, 0.04475) || !almostEqual(m.TotalCost, 0.04475) {
+				t.Fatalf("free model aggregate = %+v, want free-flagged reference cost 0.04475", m)
+			}
 		}
 	}
 	if len(report.Daily) != 2 || len(report.Monthly) != 2 {
@@ -272,6 +359,9 @@ func TestComputeCostReportAggregations(t *testing.T) {
 	for _, c := range report.ByClient {
 		if c.Client == "claude" && (c.Requests != 2 || c.UnpricedRequests != 1 || !almostEqual(c.TotalCost, 0.0924)) {
 			t.Fatalf("client aggregate for claude = %+v", c)
+		}
+		if c.Client == "codex" && (c.FreeRequests != 1 || !almostEqual(c.FreeCost, 0.04475) || !almostEqual(c.TotalCost, 0.04475)) {
+			t.Fatalf("client aggregate for codex = %+v", c)
 		}
 	}
 }

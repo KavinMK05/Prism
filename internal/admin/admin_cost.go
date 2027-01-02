@@ -2,6 +2,7 @@ package admin
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -499,14 +500,208 @@ func (idx *modelsDevPricingIndex) globalProviderOrder(modelID string) []string {
 type pricingMatch struct {
 	Pricing        *modelPricing
 	MatchKind      string // "provider", "global", "free", "local"
+	Free           bool   // model is marked free (suffix or $0 catalog entry)
 	SourceProvider string
 	SourceModel    string
 }
 
 var zeroModelPricing = &modelPricing{}
 
+// isZeroPricing reports whether a model's rates are all $0 (a free listing).
+func isZeroPricing(p *modelPricing) bool {
+	if p == nil {
+		return true
+	}
+	if p.Base.Input != 0 || p.Base.Output != 0 || p.Base.cacheReadRate() != 0 {
+		return false
+	}
+	for _, t := range p.Tiers {
+		if t.Rates.Input != 0 || t.Rates.Output != 0 || t.Rates.cacheReadRate() != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// stripFreeSuffix removes a ":free"/"-free" tier marker to get the underlying
+// paid model ID.
+func stripFreeSuffix(modelID string) string {
+	m := strings.ToLower(strings.TrimSpace(modelID))
+	if strings.HasSuffix(m, ":free") {
+		return strings.TrimSuffix(m, ":free")
+	}
+	if strings.HasSuffix(m, "-free") {
+		return strings.TrimSuffix(m, "-free")
+	}
+	return m
+}
+
+// pricingSignature identifies an identical rate card (base rates + context
+// tiers) so the most popular paid price can be picked across providers.
+func pricingSignature(p *modelPricing) string {
+	key := func(v float64) string { return fmt.Sprintf("%v", v) }
+	var sb strings.Builder
+	sb.WriteString(key(p.Base.Input))
+	sb.WriteString("|")
+	sb.WriteString(key(p.Base.Output))
+	sb.WriteString("|")
+	sb.WriteString(key(p.Base.cacheReadRate()))
+	sb.WriteString("|")
+	if p.Base.CacheWrite != nil {
+		sb.WriteString("w")
+		sb.WriteString(key(*p.Base.CacheWrite))
+	}
+	for _, t := range p.Tiers {
+		sb.WriteString("|t")
+		sb.WriteString(key(float64(t.Threshold)))
+		sb.WriteString(":")
+		sb.WriteString(key(t.Rates.Input))
+		sb.WriteString(":")
+		sb.WriteString(key(t.Rates.Output))
+		sb.WriteString(":")
+		sb.WriteString(key(t.Rates.cacheReadRate()))
+	}
+	return sb.String()
+}
+
+// mostPopularPaidPricing finds paid listings of the underlying model across all
+// providers and picks the most common (most "popular") rate card. Ties prefer a
+// first-party provider (via globalProviderOrder), then deterministic ordering.
+func (idx *modelsDevPricingIndex) mostPopularPaidPricing(baseModelID string) (*pricingModelEntry, string) {
+	cands := modelIDCandidates(baseModelID)
+	type matchRef struct {
+		provider string
+		entry    *pricingModelEntry
+	}
+	var matches []matchRef
+	seen := map[string]bool{}
+	for _, pk := range idx.keys {
+		p := idx.Providers[pk]
+		if p == nil {
+			continue
+		}
+		var found *pricingModelEntry
+		for _, cand := range cands {
+			m := p.Models[cand]
+			if m == nil || m.Pricing == nil || isZeroPricing(m.Pricing) {
+				continue
+			}
+			found = m
+			break
+		}
+		if found == nil {
+			continue
+		}
+		key := pk + "\x00" + strings.ToLower(found.ID)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		matches = append(matches, matchRef{provider: pk, entry: found})
+	}
+	if len(matches) == 0 {
+		return nil, ""
+	}
+
+	order := idx.globalProviderOrder(baseModelID)
+	rank := make(map[string]int, len(order))
+	for i, k := range order {
+		rank[k] = i
+	}
+	rankOf := func(pk string) int {
+		if r, ok := rank[pk]; ok {
+			return r
+		}
+		return len(order)
+	}
+
+	type group struct {
+		count int
+		refs  []matchRef
+	}
+	groups := map[string]*group{}
+	var sigs []string
+	for _, m := range matches {
+		sig := pricingSignature(m.entry.Pricing)
+		g := groups[sig]
+		if g == nil {
+			g = &group{}
+			groups[sig] = g
+			sigs = append(sigs, sig)
+		}
+		g.count++
+		g.refs = append(g.refs, m)
+	}
+
+	bestSig := sigs[0]
+	bestCount := -1
+	bestRank := len(order) + 1
+	for _, sig := range sigs {
+		g := groups[sig]
+		minRank := len(order) + 1
+		for _, r := range g.refs {
+			if rk := rankOf(r.provider); rk < minRank {
+				minRank = rk
+			}
+		}
+		if g.count > bestCount || (g.count == bestCount && (minRank < bestRank || (minRank == bestRank && sig < bestSig))) {
+			bestSig, bestCount, bestRank = sig, g.count, minRank
+		}
+	}
+
+	var bestRef matchRef
+	bestRefRank := len(order) + 1
+	for _, r := range groups[bestSig].refs {
+		rk := rankOf(r.provider)
+		if rk < bestRefRank || (rk == bestRefRank && (bestRef.provider == "" || r.provider < bestRef.provider)) {
+			bestRef, bestRefRank = r, rk
+		}
+	}
+	return bestRef.entry, bestRef.provider
+}
+
+// freeMatch builds a pricing match for a free-marked model. Instead of tracking
+// it at $0, the model is still flagged Free but estimated at a paid reference
+// rate: the provider's own paid sibling when available, otherwise the most
+// popular paid rate for the underlying model across models.dev. Falls back to
+// $0 only when no paid reference exists.
+func (idx *modelsDevPricingIndex) freeMatch(modelID string, providerKeys []string) *pricingMatch {
+	baseID := stripFreeSuffix(modelID)
+	baseCands := modelIDCandidates(baseID)
+
+	for _, cand := range baseCands {
+		for _, pk := range providerKeys {
+			p := idx.Providers[pk]
+			if p == nil {
+				continue
+			}
+			if m, ok := p.Models[cand]; ok && m != nil && m.Pricing != nil && !isZeroPricing(m.Pricing) {
+				return &pricingMatch{
+					Pricing:        m.Pricing,
+					MatchKind:      "free",
+					Free:           true,
+					SourceProvider: pk,
+					SourceModel:    m.ID,
+				}
+			}
+		}
+	}
+
+	if ref, pk := idx.mostPopularPaidPricing(baseID); ref != nil {
+		return &pricingMatch{
+			Pricing:        ref.Pricing,
+			MatchKind:      "free",
+			Free:           true,
+			SourceProvider: pk,
+			SourceModel:    ref.ID,
+		}
+	}
+	return &pricingMatch{Pricing: zeroModelPricing, MatchKind: "free", Free: true}
+}
+
 func (idx *modelsDevPricingIndex) lookupModelPricing(modelID string, providerKeys []string) *pricingMatch {
 	cands := modelIDCandidates(modelID)
+	freeSuffix := isFreeModelID(modelID)
 
 	if len(providerKeys) > 0 {
 		// Candidate-priority within the selected provider(s).
@@ -517,16 +712,20 @@ func (idx *modelsDevPricingIndex) lookupModelPricing(modelID string, providerKey
 					continue
 				}
 				if m, ok := p.Models[cand]; ok && m != nil && m.Pricing != nil {
+					if freeSuffix || isZeroPricing(m.Pricing) {
+						return idx.freeMatch(modelID, providerKeys)
+					}
 					return &pricingMatch{Pricing: m.Pricing, MatchKind: "provider", SourceProvider: pk, SourceModel: m.ID}
 				}
 			}
 		}
 	}
-	// A free-tier model not listed by the provider's current models.dev catalog
-	// costs $0 rather than inheriting a paid sibling's rates.
-	if isFreeModelID(modelID) {
-		return &pricingMatch{Pricing: zeroModelPricing, MatchKind: "free"}
+
+	// Free-marked models are tracked as free but priced at a paid reference.
+	if freeSuffix {
+		return idx.freeMatch(modelID, providerKeys)
 	}
+
 	// Fall back to exact matches in other providers (e.g. retired Ollama Cloud
 	// tags that models.dev still lists under a first-party provider). Prefer a
 	// first-party provider's stripped ID over a third-party's prefixed listing.
@@ -538,6 +737,9 @@ func (idx *modelsDevPricingIndex) lookupModelPricing(modelID string, providerKey
 		}
 		for _, cand := range cands {
 			if m, ok := p.Models[cand]; ok && m != nil && m.Pricing != nil {
+				if isZeroPricing(m.Pricing) {
+					return idx.freeMatch(modelID, providerKeys)
+				}
 				return &pricingMatch{Pricing: m.Pricing, MatchKind: "global", SourceProvider: pk, SourceModel: m.ID}
 			}
 		}
@@ -558,9 +760,14 @@ type costTotals struct {
 	CacheSavings      float64 `json:"cache_savings"`
 	PricedRequests    int     `json:"priced_requests"`
 	UnpricedRequests  int     `json:"unpriced_requests"`
+	// FreeRequests counts requests on models marked free. They remain included
+	// in the cost fields above at a paid reference rate (when one exists); their
+	// estimated value is reported separately in FreeCost.
+	FreeRequests int     `json:"free_requests"`
+	FreeCost     float64 `json:"free_cost"`
 }
 
-func (t *costTotals) add(r db.UsageRecord, inputCost, cacheReadCost, outputCost, savings float64, priced bool) {
+func (t *costTotals) add(r db.UsageRecord, inputCost, cacheReadCost, outputCost, savings float64, priced, free bool) {
 	cached := r.CachedInputTokens
 	if cached < 0 {
 		cached = 0
@@ -581,6 +788,10 @@ func (t *costTotals) add(r db.UsageRecord, inputCost, cacheReadCost, outputCost,
 		t.PricedRequests++
 	} else {
 		t.UnpricedRequests++
+	}
+	if free {
+		t.FreeRequests++
+		t.FreeCost += inputCost + cacheReadCost + outputCost
 	}
 }
 
@@ -621,6 +832,7 @@ type modelCostEntry struct {
 	Provider string `json:"provider"`
 	costTotals
 	Priced          bool              `json:"priced"`
+	Free            bool              `json:"free"`
 	PricingMatch    string            `json:"pricing_match,omitempty"`
 	PricingProvider string            `json:"pricing_provider,omitempty"`
 	PricingModel    string            `json:"pricing_model,omitempty"`
@@ -744,11 +956,12 @@ func computeCostReport(records []db.UsageRecord, idx *modelsDevPricingIndex, cfg
 	for _, rec := range records {
 		pe := lookupPricing(rec.Provider, rec.Model)
 		priced := pe.match != nil
+		isFree := priced && pe.match.Free
 		var inCost, cacheCost, outCost, savings float64
 		if priced {
 			inCost, cacheCost, outCost, savings = requestCosts(rec.InputTokens, rec.OutputTokens, rec.CachedInputTokens, pe.match.Pricing)
 		}
-		report.Total.add(rec, inCost, cacheCost, outCost, savings, priced)
+		report.Total.add(rec, inCost, cacheCost, outCost, savings, priced, isFree)
 
 		t := time.Unix(rec.Timestamp, 0).In(time.Local)
 		dateKey := t.Format("2006-01-02")
@@ -780,7 +993,7 @@ func computeCostReport(records []db.UsageRecord, idx *modelsDevPricingIndex, cfg
 		mk := rec.Provider + "\x00" + rec.Model
 		ma := modelMap[mk]
 		if ma == nil {
-			entry := modelCostEntry{Model: rec.Model, Provider: rec.Provider, Priced: priced}
+			entry := modelCostEntry{Model: rec.Model, Provider: rec.Provider, Priced: priced, Free: isFree}
 			if pe.match != nil {
 				entry.PricingMatch = pe.match.MatchKind
 				entry.PricingProvider = pe.match.SourceProvider
@@ -790,14 +1003,14 @@ func computeCostReport(records []db.UsageRecord, idx *modelsDevPricingIndex, cfg
 			ma = &modelCostAggregate{entry: entry}
 			modelMap[mk] = ma
 		}
-		ma.entry.costTotals.add(rec, inCost, cacheCost, outCost, savings, priced)
+		ma.entry.costTotals.add(rec, inCost, cacheCost, outCost, savings, priced, isFree)
 
 		ca := clientMap[rec.Client]
 		if ca == nil {
 			ca = &clientCostEntry{Client: rec.Client}
 			clientMap[rec.Client] = ca
 		}
-		ca.costTotals.add(rec, inCost, cacheCost, outCost, savings, priced)
+		ca.costTotals.add(rec, inCost, cacheCost, outCost, savings, priced, isFree)
 	}
 
 	for _, dp := range dailyMap {

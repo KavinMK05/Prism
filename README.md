@@ -435,7 +435,7 @@ The **Cost** tab under Analytics estimates spend from the same persisted request
 | **Cost by Client** | Per-client request counts, total cost, and share of spend |
 | **Pricing Source** | Shows when the models.dev snapshot was fetched and lets you force a refresh |
 
-Pricing comes from models.dev (`https://models.dev/api.json`, cached in memory for an hour). Cached input tokens are billed at each model's `cache_read` rate when published (falling back to the regular input rate), and context-size tiers such as `context_over_200k` apply per request based on input token count. Costs are computed at query time with current rates, so historical rows are estimates rather than invoice records. Codex OAuth usage is shown at equivalent OpenAI API rates; local/self-hosted providers cost $0, and free-suffix models (`:free` / `-free`) never inherit a paid sibling's rates.
+Pricing comes from models.dev (`https://models.dev/api.json`, cached in memory for an hour). Cached input tokens are billed at each model's `cache_read` rate when published (falling back to the regular input rate), and context-size tiers such as `context_over_200k` apply per request based on input token count. Models marked free (`:free` / `-free` or a $0 catalog listing) are tracked as free requests (`free_requests` / `free_cost`) while being estimated at the provider's own paid sibling or the most popular paid rate for the underlying model across models.dev, falling back to $0 only when no paid reference exists. Costs are computed at query time with current rates, so historical rows are estimates rather than invoice records. Codex OAuth usage is shown at equivalent OpenAI API rates; local/self-hosted providers cost $0.
 
 ### Client detection
 
